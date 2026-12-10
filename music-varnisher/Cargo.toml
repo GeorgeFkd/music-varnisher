@@ -1,0 +1,9 @@
+[package]
+name = "music-varnisher"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+id3 = "1.17.6"
+reqwest = {version = "0.13.5", features= ["blocking","query","json"] }
+serde = {version = "1.0.230", features = ["derive"] }
