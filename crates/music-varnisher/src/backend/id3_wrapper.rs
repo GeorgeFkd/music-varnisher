@@ -96,3 +96,10 @@ pub fn get_title_from(file: &Path) -> Result<String, ErrorType> {
         .map(str::to_owned)
         .ok_or_else(|| "no title tag".into())
 }
+
+pub fn set_title_to(file: &Path, title: &str) -> Result<String, ErrorType> {
+    let mut tag = read_tag_or_new(file);
+    tag.set_title(title);
+    write_tag(&tag, file)?;
+    Ok(format!("title set to {title:?}"))
+}

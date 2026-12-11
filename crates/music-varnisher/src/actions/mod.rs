@@ -7,6 +7,7 @@ use std::{
 use crate::backend::format_is_supported;
 
 pub mod album_tagger;
+pub mod name_shortener;
 pub mod track_sorter;
 
 pub struct RunContext {

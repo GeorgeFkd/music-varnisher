@@ -106,3 +106,11 @@ pub struct ExecutePlanRequest {
     pub overrides: HashMap<String, FolderOverride>,
     pub plan: Plan,
 }
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecuteProgress {
+    pub current: usize,
+    pub total: usize,
+    pub message: String,
+}

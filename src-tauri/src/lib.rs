@@ -2,6 +2,7 @@ use std::path::Path;
 
 use music_varnisher::backend::scanner::{FolderScan, scan};
 use music_varnisher::types::{CalculatePlanRequest, ExecutePlanRequest, Plan};
+use tauri::Emitter;
 
 #[tauri::command]
 async fn scan_music_folder(folder_path: String) -> Result<FolderScan, String> {
@@ -21,11 +22,15 @@ async fn calculate_plan(req: CalculatePlanRequest) -> Result<Plan, String> {
 }
 
 #[tauri::command]
-async fn execute_plan(req: ExecutePlanRequest) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || music_varnisher::execute_plan_impl(req))
-        .await
-        .map_err(|e| format!("Plan execution task failed: {e}"))?
-        .map_err(|e| e.to_string())
+async fn execute_plan(app: tauri::AppHandle, req: ExecutePlanRequest) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        music_varnisher::execute_plan_impl(req, |progress| {
+            let _ = app.emit("execute-progress", progress);
+        })
+    })
+    .await
+    .map_err(|e| format!("Plan execution task failed: {e}"))?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

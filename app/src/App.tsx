@@ -60,6 +60,17 @@ export function App() {
           onToggleReviewed={mv.toggleReviewed}
         />
 
+        {mv.executeProgress && (
+          <div aria-live="polite">
+            <progress
+              value={mv.executeProgress.current}
+              max={Math.max(mv.executeProgress.total, 1)}
+            />
+            <span>
+              {mv.executeProgress.current}/{mv.executeProgress.total} — {mv.executeProgress.message}
+            </span>
+          </div>
+        )}
 
         <ActionFooter
           statusMessage={mv.statusMessage}

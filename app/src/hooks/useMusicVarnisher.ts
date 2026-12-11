@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
+import { listen } from "@tauri-apps/api/event";
 import {
   scanMusicFolder,
   calculatePlan,
@@ -12,6 +13,12 @@ import type {
   Plan,
   PlannedTrack,
 } from "../types/musicVarnisher.ts";
+
+export interface ExecuteProgress {
+  current: number;
+  total: number;
+  message: string;
+}
 
 const INITIAL_GLOBAL: GlobalSettings = {
   destinationFolder: "~/Music/Organized",
@@ -49,11 +56,32 @@ export function useMusicVarnisher() {
   const [reviewed, setReviewed] = useState<Record<string, boolean>>({});
   const [baseline, setBaseline] = useState<Plan | null>(null);
 
+  const [executeProgress, setExecuteProgress] = useState<ExecuteProgress | null>(null);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void listen<ExecuteProgress>("execute-progress", (event) => {
+      setExecuteProgress(event.payload);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+
+    return () => {
+      unlisten?.();
+    };
+  }, []);
+
+
 
   async function pickSourceFolder() {
     setErrorMessage(null);
+    console.log("Going to open file dialog")
     const selected = await open({ directory: true, title: "Select music folder" });
-    if (typeof selected !== "string" || selected.length === 0) return;
+    if (typeof selected !== "string" || selected.length === 0) {
+      console.log("Selected is: ", selected);
+      return;
+    };
+    console.log("Selected finally is: ", selected)
 
     setSourceFolder(selected);
     setOverrides({});
@@ -242,6 +270,7 @@ export function useMusicVarnisher() {
     reviewed,
     reviewGroup,
     baseline,
+    executeProgress,
     pickSourceFolder,
     pickDestinationFolder,
     setDestinationFolder,

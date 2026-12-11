@@ -2,7 +2,7 @@ use std::{fs, path::Path};
 
 use serde::Serialize;
 
-use crate::{actions::is_audio_and_supported,deterministic_folder_id};
+use crate::{actions::is_audio_and_supported, deterministic_folder_id};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
