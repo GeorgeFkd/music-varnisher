@@ -4,10 +4,13 @@ use std::{
     path::Path,
 };
 
+use std::path::PathBuf;
+
 use crate::{
     actions::{DirAction, ResultType, RunContext, get_only_audio_files},
     backend::id3_wrapper::{TrackNumber, get_track_number, set_track_number_to},
 };
+use std::time::SystemTime;
 
 pub struct TrackSorter;
 
@@ -74,6 +77,64 @@ impl DirAction for TrackSorter {
             );
         }
         Ok("Dry run done, nothing was changed.".to_owned())
+    }
+}
+
+pub struct TrackSortPlanItem {
+    pub entry: PathBuf,
+    pub track_number: u32,
+    pub planned_file_name: String,
+}
+
+impl TrackSorter {
+    /// Computes mtime-sorted track numbers and `T{:03}-<name>` filenames
+    /// without renaming or modifying ID3 tags on disk.
+    pub fn plan_for_entries(entries: &[DirEntry]) -> Vec<TrackSortPlanItem> {
+        let mut indexed: Vec<(usize, &DirEntry)> = entries.iter().enumerate().collect();
+        indexed.sort_by_key(|(_, entry)| {
+            entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .expect("Something did not have an mtime")
+        });
+
+        indexed
+            .into_iter()
+            .enumerate()
+            .map(|(sort_idx, (_, entry))| {
+                let track_number = (sort_idx + 1) as u32;
+                let old_name = entry.file_name().to_string_lossy().into_owned();
+                TrackSortPlanItem {
+                    entry: entry.path(), // or store index / PathBuf instead of cloning DirEntry
+                    track_number,
+                    planned_file_name: numbered_name(track_number as usize, &old_name),
+                }
+            })
+            .collect()
+    }
+
+    pub fn plan(dir: &Path) -> Vec<TrackSortPlanItem> {
+        let mut entries = get_only_audio_files(dir);
+        entries.sort_by_cached_key(|e| {
+            e.metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH)
+        });
+
+        entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let track_number = (i + 1) as u32;
+                let source_name = entry.file_name().to_string_lossy().into_owned();
+                let planned_name = numbered_name(track_number as usize, &source_name);
+                TrackSortPlanItem {
+                    entry: entry.path(),
+                    track_number,
+                    planned_file_name: planned_name,
+                }
+            })
+            .collect()
     }
 }
 

@@ -7,3 +7,6 @@ edition = "2024"
 id3 = "1.17.6"
 reqwest = {version = "0.13.5", features= ["blocking","query","json"] }
 serde = {version = "1.0.230", features = ["derive"] }
+
+[lib]
+path = "src/lib.rs"

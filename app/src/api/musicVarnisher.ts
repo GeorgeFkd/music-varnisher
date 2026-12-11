@@ -1,0 +1,45 @@
+import { invoke } from "@tauri-apps/api/core";
+import type {
+  CalculatePlanRequest,
+  ExecutePlanRequest,
+  FolderOverride,
+  FolderScan,
+  GlobalSettings,
+  Plan,
+} from "../types/musicVarnisher.ts";
+
+export type { FolderScan };
+
+export function scanMusicFolder(folderPath: string): Promise<FolderScan> {
+  return invoke<FolderScan>("scan_music_folder", { folderPath });
+}
+
+export async function calculatePlan(
+  sourceFolder: string,
+  global: GlobalSettings,
+  overrides: Record<string, FolderOverride>,
+  existingPlan: Plan | null
+): Promise<Plan> {
+  const req: CalculatePlanRequest = {
+    sourceFolder,
+    global,
+    overrides,
+    existingPlan,
+  };
+  return invoke<Plan>("calculate_plan", { req });
+}
+
+export async function executePlan(
+  sourceFolder: string,
+  global: GlobalSettings,
+  overrides: Record<string, FolderOverride>,
+  plan: Plan
+): Promise<string> {
+  const req: ExecutePlanRequest = {
+    sourceFolder,
+    global,
+    overrides,
+    plan,
+  };
+  return invoke<string>("execute_plan", { req });
+}

@@ -22,23 +22,11 @@ Layout: Desktop app only. At the top have a destination folder that can be chose
 
 The architecture is basically Checks + Actions on folders that contain MP3s. We produce an Actions list in the end and thats what we apply.
 
-Actions have a description for what they do. Checks have a description too. Checks produce a message per folder(either an error or a success string). Actions the same thing. Actions and checks are the same thing but checks are not allowed to create new files/modify existing ones. Checks run before actions. Both can be run with a folder passed as an argument and other arguments(to auto draw the UI might be difficult). Checks ideally dont receive arguments. Also actions should have a text for the button/ui element that will be presented. Also probably both can have a progress bar/thing in case the operation is slow(network stuff etc. etc.). They will be running one after another except if a good feature needs us to implement it in another way.
-
-There will be a RunContext that holds settings for each folder, if they have an override or not, the folders for which things will be run, the output folder and all other settings relating to the current run(for persistent stuff it will be for another class).
-
-Actions and checks can be really simply tested it is not even that hard just examples that work as expected. The only util i need is sth that writes mp3 files in the way i want it to.
-
-Rust + gpui (dont want to write C++ again).
-
-ffmpeg will not be bundled, users should have ffmpeg installed and I can only check that the binary exists(AppImages have a weird quirk with LD_LIBRARY_PATH that i should handle properly). Also i should be checking with which ffmpeg versions my commands will be able to run(i hope in CI I can install different versions of ffmpeg).
-
 Interfaces/Modules
 
 - CLI (just receives a json most likely, same as the GUI actually receives in the backend)
 - GUI (can receive a json if needed/wanted by the user and it pre-fills everything and the user can then edit it and re-export it again)
 - Backend(lib.rs for the API and the common stuff{RunContext},actions/lib.rs, actions/lyrics.rs,actions/sort.rs,actions/mp3_metadata.rs, actions/{plugin.rs},tools/ffmpeg.rs,tools/mp3_metadata.rs)
 - id3,ffmpeg will be called through an interface and not directly so we can change things later and not depend too much on them API wise. This is where we can test stuff for different ffmpeg versions(the API passes an ffmpeg path as the executable path and the app is responsible for providing it). id3 can either be done through the rust library or the cli tool for id3 whatever it is called).
-
-The checks can probably have a similar interface but im not sure if we even need them.
 
 `RunContext(root_dir:Dir,dst_dir:Dir,ffmpeg_exec:Path,enabled_options_json:SerdeJsonObject)` could also be just a json object with a validity check.

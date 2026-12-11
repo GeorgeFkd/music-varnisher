@@ -1,0 +1,66 @@
+.modalBackdrop {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(0, 0, 0, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  z-index: 50;
+}
+
+.modalCard {
+  width: 100%;
+  max-width: 440px;
+  background-color: #ffffff;
+  border-radius: 10px;
+  padding: 1.25rem 1.4rem;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.modalHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.modalTitle {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 600;
+}
+
+.closeBtn {
+  border: none;
+  background: transparent;
+  font-size: 1.4rem;
+  line-height: 1;
+  color: #52525b;
+  cursor: pointer;
+}
+
+.modalBody {
+  margin: 0;
+  font-size: 0.92rem;
+  line-height: 1.5;
+  color: #3f3f46;
+}
+
+.modalFooter {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.primaryBtn {
+  padding: 0.55rem 1.05rem;
+  font-size: 0.92rem;
+  font-weight: 600;
+  border-radius: 6px;
+  border: 1.5px solid #18181b;
+  background-color: #18181b;
+  color: #ffffff;
+  cursor: pointer;
+}

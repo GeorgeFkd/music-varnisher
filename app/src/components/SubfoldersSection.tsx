@@ -1,0 +1,307 @@
+import { useMemo } from "react";
+import type {
+  FolderOverride,
+  FolderScan,
+  Plan,
+  PlannedTrack,
+} from "../types/musicVarnisher.ts";
+import styles from "./SubfoldersSection.module.css";
+
+export interface SubfoldersSectionProps {
+  folderScan: FolderScan | null;
+  overrides: Record<string, FolderOverride>;
+  plan: Plan | null;
+  baseline: Plan | null;
+  defaultDestination: string;
+  onUpdateField: (
+    folderId: string,
+    field: "album" | "artist",
+    value: string
+  ) => void;
+  onUpdateDestination: (
+    folderId: string,
+    destinationFolder: string | null
+  ) => void;
+  onUpdateTrack: (
+    folderId: string,
+    trackId: string,
+    patch: Partial<Pick<PlannedTrack, "trackNumber" | "title" | "included">>
+  ) => void;
+  reviewGroup: Record<string, boolean>;
+  reviewed: Record<string, boolean>;
+  onToggleReviewed: (folderId: string) => void;
+}
+
+export function SubfoldersSection({
+  folderScan,
+  overrides,
+  plan,
+  baseline,
+  defaultDestination,
+  onUpdateField,
+  onUpdateDestination,
+  onUpdateTrack,
+  reviewGroup,
+  reviewed,
+  onToggleReviewed,
+}: SubfoldersSectionProps) {
+  // Folders that needed review when the plan was calculated stay last,
+  // even after they are fixed or marked as reviewed.
+  const folders = useMemo(() => {
+    const list = folderScan?.result.folders ?? [];
+    return [...list].sort(
+      (a, b) => Number(!!reviewGroup[a.id]) - Number(!!reviewGroup[b.id])
+    );
+  }, [folderScan, reviewGroup]);
+
+  return (
+    <section className={styles.section} aria-label="Subfolders and plan review">
+      <h2 className={styles.heading}>Subfolders</h2>
+
+      {!folderScan ? (
+        <p className={styles.info}>Select a music folder to view its subfolders.</p>
+      ) : (
+        <>
+          <p className={styles.info}>
+            Scanned <strong>{folderScan.summary.sourceFolder}</strong> —{" "}
+            {folderScan.summary.totalMp3s} MP3(s) across {folders.length}{" "}
+            subfolder(s).
+            {!plan && " Click Calculate Changes to generate an editable plan."}
+          </p>
+
+          {folders.length === 0 && (
+            <p className={styles.info}>No MP3 subfolders were found in this folder.</p>
+          )}
+
+          <div className={styles.list}>
+            {folders.map((folder) => {
+              const sub = plan?.subfolders[folder.id];
+              const base = baseline?.subfolders[folder.id];
+              const ovr = overrides[folder.id];
+
+              const artist = sub?.artist ?? ovr?.artist ?? "";
+              const album = sub?.album ?? ovr?.album ?? "";
+              const customDest = ovr?.destinationFolder ?? "";
+              const needsReview = sub?.needsReview ?? false;
+
+              const inReviewGroup = Boolean(reviewGroup[folder.id]);
+              const isReviewed = Boolean(reviewed[folder.id]);
+
+              // A field counts as edited only while it differs from the calculated value
+              const artistEdited = !!sub && !!base && sub.artist !== base.artist;
+              const albumEdited = !!sub && !!base && sub.album !== base.album;
+              const destEdited = customDest.trim() !== "";
+              const tracksEdited =
+                sub?.tracks.some((t) => {
+                  const b = base?.tracks.find((x) => x.id === t.id);
+                  return (
+                    !!b &&
+                    (t.title !== b.title ||
+                      t.trackNumber !== b.trackNumber ||
+                      t.included !== b.included)
+                  );
+                }) ?? false;
+              const isModified =
+                artistEdited || albumEdited || destEdited || tracksEdited;
+
+              const showReviewState = needsReview && !isReviewed;
+              const folderClass = [
+                styles.folder,
+                showReviewState ? styles.folderReview : "",
+                isReviewed ? styles.folderReviewed : "",
+                isModified ? styles.folderModified : "",
+              ]
+                .filter(Boolean)
+                .join(" ");
+
+              return (
+                <details
+                  key={folder.id}
+                  className={folderClass}
+                  open={showReviewState || undefined}
+                >
+                  <summary className={styles.folderSummary}>
+                    <span className={styles.folderName} title={folder.name}>
+                      {folder.name}
+                    </span>
+                    <span className={styles.badge}>
+                      {sub ? sub.tracks.length : folder.mp3Count} track(s)
+                    </span>
+                    {showReviewState && (
+                      <span className={`${styles.badge} ${styles.badgeReview}`}>
+                        needs review
+                      </span>
+                    )}
+                    {isReviewed && (
+                      <span className={`${styles.badge} ${styles.badgeReviewed}`}>
+                        reviewed
+                      </span>
+                    )}
+                    {isModified && (
+                      <span className={`${styles.badge} ${styles.badgeEdited}`}>
+                        edited
+                      </span>
+                    )}
+                  </summary>
+
+                  <div className={styles.folderBody}>
+                    {sub?.needsReview && sub.prompt && (
+                      <div className={styles.alert} role="alert">
+                        <p>{sub.prompt}</p>
+                      </div>
+                    )}
+
+                    {sub && sub.warnings.length > 0 && (
+                      <ul className={styles.warnings}>
+                        {sub.warnings.map((warn, idx) => (
+                          <li key={`${folder.id}-warn-${idx}`}>{warn}</li>
+                        ))}
+                      </ul>
+                    )}
+
+                    <div className={styles.fields}>
+                      <label className={styles.field}>
+                        <span>
+                          Artist{" "}
+                          {artistEdited && (
+                            <span className={styles.pinned}>(edited)</span>
+                          )}
+                        </span>
+                        <input
+                          className={`${styles.input} ${artistEdited ? styles.inputModified : ""
+                            }`}
+                          type="text"
+                          value={artist}
+                          onChange={(e) =>
+                            onUpdateField(folder.id, "artist", e.target.value)
+                          }
+                          placeholder="Enter artist name"
+                        />
+                      </label>
+
+                      <label className={styles.field}>
+                        <span>
+                          Album{" "}
+                          {albumEdited && (
+                            <span className={styles.pinned}>(edited)</span>
+                          )}
+                        </span>
+                        <input
+                          className={`${styles.input} ${albumEdited ? styles.inputModified : ""
+                            }`}
+                          type="text"
+                          value={album}
+                          onChange={(e) =>
+                            onUpdateField(folder.id, "album", e.target.value)
+                          }
+                          placeholder="Enter album name"
+                        />
+                      </label>
+
+                      <label className={styles.field}>
+                        <span>Destination override</span>
+                        <input
+                          className={`${styles.input} ${destEdited ? styles.inputModified : ""
+                            }`}
+                          type="text"
+                          value={customDest}
+                          onChange={(e) =>
+                            onUpdateDestination(
+                              folder.id,
+                              e.target.value.trim().length > 0
+                                ? e.target.value
+                                : null
+                            )
+                          }
+                          placeholder={
+                            sub?.effectiveDestination ||
+                            defaultDestination ||
+                            "Uses global destination"
+                          }
+                        />
+                      </label>
+                    </div>
+
+                    {sub && sub.tracks.length > 0 && (
+                      <div className={styles.tableWrap}>
+                        <table className={styles.table}>
+                          <thead>
+                            <tr>
+                              <th>Include</th>
+                              <th>#</th>
+                              <th>Title</th>
+                              <th>Source file</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {sub.tracks.map((track) => (
+                              <tr key={track.id}>
+                                <td>
+                                  <input
+                                    type="checkbox"
+                                    checked={track.included}
+                                    onChange={(e) =>
+                                      onUpdateTrack(folder.id, track.id, {
+                                        included: e.target.checked,
+                                      })
+                                    }
+                                    aria-label={`Include ${track.sourceFile}`}
+                                  />
+                                </td>
+                                <td>
+                                  <input
+                                    className={`${styles.input} ${styles.numberInput}`}
+                                    type="number"
+                                    min={1}
+                                    value={track.trackNumber}
+                                    onChange={(e) => {
+                                      const parsed = Number.parseInt(e.target.value, 10);
+                                      if (!Number.isNaN(parsed) && parsed > 0) {
+                                        onUpdateTrack(folder.id, track.id, {
+                                          trackNumber: parsed,
+                                        });
+                                      }
+                                    }}
+                                  />
+                                </td>
+                                <td>
+                                  <input
+                                    className={styles.input}
+                                    type="text"
+                                    value={track.title}
+                                    onChange={(e) =>
+                                      onUpdateTrack(folder.id, track.id, {
+                                        title: e.target.value,
+                                      })
+                                    }
+                                  />
+                                </td>
+                                <td className={styles.sourceFile}>{track.sourceFile}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+
+                    {inReviewGroup && (
+                      <div className={styles.reviewActions}>
+                        <button
+                          type="button"
+                          className={isReviewed ? styles.reviewBtnDone : styles.reviewBtn}
+                          onClick={() => onToggleReviewed(folder.id)}
+                        >
+                          {isReviewed ? "Reviewed ✓ (click to undo)" : "Mark as reviewed"}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </details>
+              );
+            })}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}

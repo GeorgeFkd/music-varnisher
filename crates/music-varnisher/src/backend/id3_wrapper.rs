@@ -36,6 +36,13 @@ pub fn remove_id3_album_name_from(file: &Path) -> Result<String, ErrorType> {
     Ok("album removed".to_owned())
 }
 
+pub fn remove_artist_from(file: &Path) -> Result<String, ErrorType> {
+    let mut tag = read_tag_or_new(file);
+    tag.remove_artist();
+    write_tag(&tag, file)?;
+    Ok("artist removed".to_owned())
+}
+
 pub fn get_artist_from(file: &Path) -> Result<String, ErrorType> {
     let tag = Tag::read_from_path(file)?;
     tag.artist()
