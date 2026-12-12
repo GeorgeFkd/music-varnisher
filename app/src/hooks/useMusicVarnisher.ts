@@ -27,6 +27,7 @@ const INITIAL_GLOBAL: GlobalSettings = {
     { name: "track_sorting", enabled: true, options: [] },
     { name: "volume_normalisation", enabled: false, options: [] },
     { name: "cover_art", enabled: true, options: ["cover.jpg", "unify_tracks"] },
+    { name: "name_shortening", enabled: true, options: [] }
   ],
 };
 

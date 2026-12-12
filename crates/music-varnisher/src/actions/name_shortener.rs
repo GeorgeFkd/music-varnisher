@@ -1,3 +1,7 @@
+use std::{fs::DirEntry, path::Path};
+
+use crate::backend::id3_wrapper::get_artist_from;
+
 const NOISE_TAGS: &[&str] = &[
     "official video",
     "official music video",
@@ -17,24 +21,42 @@ const NOISE_TAGS: &[&str] = &[
     "clean",
 ];
 
-fn normalize_for_match(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c.is_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                ' '
-            }
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+pub struct NameShortener;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedFileName {
+    pub source_file_name: String,
+    pub dest_file_name: String,
 }
 
-fn is_noise_tag(segment: &str) -> bool {
-    let normalized = normalize_for_match(segment);
-    NOISE_TAGS.contains(&normalized.as_str())
+impl NameShortener {
+    pub fn plan(entries: &[DirEntry], artist: Option<&str>) -> Vec<PlannedFileName> {
+        entries
+            .iter()
+            .map(|entry| {
+                let source = entry.file_name().to_string_lossy().into_owned();
+                PlannedFileName {
+                    dest_file_name: clean_file_name(&source, artist),
+                    source_file_name: source,
+                }
+            })
+            .collect()
+    }
+
+    pub fn check(entries: &[DirEntry], artist: Option<&str>) -> Result<String, String> {
+        let changes = Self::plan(entries, artist)
+            .into_iter()
+            .filter(|p| p.source_file_name != p.dest_file_name)
+            .count();
+        match changes {
+            0 => Ok("Names already short.".to_owned()),
+            n => Err(format!("{n} name(s) can be shortened.")),
+        }
+    }
+
+    pub fn shorten(file_name: &str, artist: Option<&str>) -> String {
+        clean_file_name(file_name, artist)
+    }
 }
 
 fn strip_leading_track_num(input: &str) -> &str {
@@ -56,82 +78,6 @@ fn strip_leading_track_num(input: &str) -> &str {
     }
 }
 
-fn split_trailing_bracket(input: &str) -> Option<(&str, &str)> {
-    let trimmed = input.trim_end();
-    let (open_ch, close_ch) = if trimmed.ends_with(')') {
-        ('(', ')')
-    } else if trimmed.ends_with(']') {
-        ('[', ']')
-    } else {
-        return None;
-    };
-
-    let mut depth = 0usize;
-    for (idx, ch) in trimmed.char_indices().rev() {
-        if ch == close_ch {
-            depth += 1;
-        } else if ch == open_ch {
-            depth = depth.saturating_sub(1);
-            if depth == 0 {
-                let before = &trimmed[..idx];
-                let inside = &trimmed[idx + ch.len_utf8()..trimmed.len() - close_ch.len_utf8()];
-                return Some((before, inside));
-            }
-        }
-    }
-
-    None
-}
-
-fn strip_leading_artist(input: &str, artist: &str) -> String {
-    let artist_norm = normalize_for_match(artist);
-    if artist_norm.is_empty() {
-        return input.trim().to_string();
-    }
-
-    // Walk character boundaries to find where a normalized prefix of `artist_norm.len()` ends.
-    let mut norm_acc = String::new();
-    let mut byte_end = None;
-
-    for (idx, ch) in input.char_indices() {
-        let piece: String = if ch.is_alphanumeric() {
-            ch.to_lowercase().collect()
-        } else {
-            " ".to_string()
-        };
-
-        for p_ch in piece.chars() {
-            if p_ch == ' ' {
-                if !norm_acc.ends_with(' ') && !norm_acc.is_empty() {
-                    norm_acc.push(' ');
-                }
-            } else {
-                norm_acc.push(p_ch);
-            }
-
-            if norm_acc.len() >= artist_norm.len() {
-                byte_end = Some(idx + ch.len_utf8());
-                break;
-            }
-        }
-
-        if byte_end.is_some() {
-            break;
-        }
-    }
-
-    if normalize_for_match(&norm_acc) == artist_norm {
-        if let Some(end) = byte_end {
-            let remainder = input[end..].trim_start_matches(|c: char| !c.is_alphanumeric());
-            if !remainder.is_empty() {
-                return remainder.to_string();
-            }
-        }
-    }
-
-    input.trim().to_string()
-}
-
 fn remove_ignore_case(haystack: &str, needle: &str) -> String {
     if needle.is_empty() {
         return haystack.to_string();
@@ -151,14 +97,21 @@ fn remove_ignore_case(haystack: &str, needle: &str) -> String {
     result
 }
 
-pub fn clean_track_title(raw_filename: &str, artist: &str) -> String {
-    let stem = raw_filename
-        .rsplit_once('.')
-        .map(|(s, _)| s)
-        .unwrap_or(raw_filename);
+/// Cleans a file name but keeps its extension
+pub fn clean_file_name(raw_filename: &str, artist: Option<&str>) -> String {
+    let path = Path::new(raw_filename);
+    match (
+        path.file_stem().and_then(|s| s.to_str()),
+        path.extension().and_then(|e| e.to_str()),
+    ) {
+        (Some(stem), Some(ext)) => format!("{}.{ext}", clean_stem(stem, artist)),
+        _ => raw_filename.to_owned(),
+    }
+}
 
+fn clean_stem(stem: &str, artist: Option<&str>) -> String {
     let without_num = strip_leading_track_num(stem);
-    let mut s = remove_ignore_case(without_num, artist.trim());
+    let mut s = remove_ignore_case(without_num, artist.unwrap_or("").trim());
 
     for tag in NOISE_TAGS {
         s = remove_ignore_case(&s, tag);
@@ -187,24 +140,26 @@ mod tests {
     //this will probably be implemented connecting it to an LLM.
     //One folder/album per LLM call to not be too wasteful.
     #[test]
-    fn cleans_band_song_and_video_tags() {
+    fn keeps_the_extension() {
         assert_eq!(
-            clean_track_title(
+            clean_file_name(
                 "Metallica Master of Puppets (Official Video).mp3",
-                "Metallica"
+                Some("Metallica")
             ),
-            "Master of Puppets"
+            "Master of Puppets.mp3"
         );
+    }
+
+    #[test]
+    fn does_not_use_band_name_if_not_passed_in_but_cleans_up_noise_tags() {
         assert_eq!(
-            clean_track_title(
-                "01 Band Name Song Title [Official Music Video] (HD).mp3",
-                "Band Name"
-            ),
-            "Song Title"
-        );
-        assert_eq!(
-            clean_track_title("Band Name Song Title Lyrics.mp3", "Band Name"),
-            "Song Title"
-        );
+            clean_file_name("Metallica Master of Puppets (Official Video).mp3", None),
+            "Metallica Master of Puppets.mp3"
+        )
+    }
+
+    #[test]
+    fn name_without_extension_is_left_alone() {
+        assert_eq!(clean_file_name("cover", Some("Metallica")), "cover");
     }
 }

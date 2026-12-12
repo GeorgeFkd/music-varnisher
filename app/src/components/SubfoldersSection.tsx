@@ -231,6 +231,7 @@ export function SubfoldersSection({
                               <th>#</th>
                               <th>Title</th>
                               <th>Source file</th>
+                              <th>Target file</th>
                             </tr>
                           </thead>
                           <tbody>
@@ -277,6 +278,7 @@ export function SubfoldersSection({
                                   />
                                 </td>
                                 <td className={styles.sourceFile}>{track.sourceFile}</td>
+                                <td className={styles.sourceFile}>{track.targetRelativePath.split("/").pop()}</td>
                               </tr>
                             ))}
                           </tbody>

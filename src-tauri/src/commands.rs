@@ -1,5 +1,6 @@
 use crate::types::{self, CalculatePlanRequest};
 use music_varnisher::actions::album_tagger::{AlbumTagger, ArtistTagger};
+use music_varnisher::actions::name_shortener::NameShortener;
 use music_varnisher::actions::{TrackSorter, numbered_name};
 use music_varnisher::backend::id3_wrapper::{TrackNumber, get_title_from};
 use music_varnisher::backend::scanner::{FolderScan, scan};
@@ -75,6 +76,11 @@ fn choose_pinned_album_or_recalculate(
     }
 }
 
+fn artist_opt(artist: &str) -> Option<&str> {
+    let trimmed = artist.trim();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
 fn choose_pinned_artist_or_recalculate(
     entries: &[DirEntry],
     ovr: Option<&FolderOverride>,
@@ -98,7 +104,15 @@ fn choose_pinned_artist_or_recalculate(
     }
 }
 
-///The renames will go last.
+/// The numbering step. Used by planning and executing.
+fn finish_name(sort: bool, track_number: u32, name: &str) -> String {
+    if sort {
+        numbered_name(track_number as usize, name)
+    } else {
+        name.to_owned()
+    }
+}
+
 ///Album Tagging -> Cover Art fill in(cover.jpg for now) -> Name Shortener -> Track Sorting
 /// None for folders without audio files, so the plan matches what the scan lists.
 fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSubfolder> {
@@ -122,7 +136,6 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
 
     let album =
         choose_pinned_album_or_recalculate(&entries, ovr, prev, &req.global.plugins, &mut warnings);
-
     let artist = choose_pinned_artist_or_recalculate(
         &entries,
         ovr,
@@ -137,8 +150,22 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
         .unwrap_or(&req.global.destination_folder)
         .clone();
 
+    let sort_enabled = plugin_enabled(&req.global.plugins, "track_sorting");
+    let shorten_enabled = plugin_enabled(&req.global.plugins, "name_shortening");
     let missing_metadata = album.is_empty() || artist.is_empty();
-    let tracks = if plugin_enabled(&req.global.plugins, "track_sorting") {
+
+    // Source name -> shortened name, from the shortener's own plan
+    let shortened: HashMap<String, String> = if shorten_enabled {
+        // Till we have complete artists per track/album it is not ideal yet.
+        NameShortener::plan(&entries, None)
+            .into_iter()
+            .map(|p| (p.source_file_name, p.dest_file_name))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+
+    let tracks = if sort_enabled {
         TrackSorter::plan(&entries)
             .into_iter()
             .map(|item| {
@@ -162,11 +189,12 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
                     })
                 });
 
+                let short_name = shortened.get(&source_file).unwrap_or(&source_file);
                 let formatted_track_path = format!(
                     "{}/{}/{}",
-                    sanitize_component(&artist),
-                    sanitize_component(&album),
-                    numbered_name(track_number as usize, &source_file)
+                    safe_component(&artist, "Unknown Artist"),
+                    safe_component(&album, "Unknown Album"),
+                    finish_name(sort_enabled, track_number, short_name)
                 );
                 PlannedTrack {
                     id,
