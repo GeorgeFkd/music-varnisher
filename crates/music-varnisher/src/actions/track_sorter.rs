@@ -7,8 +7,9 @@ use std::{
 use std::path::PathBuf;
 
 use crate::{
-    actions::{DirAction, ResultType, RunContext, get_only_audio_files},
+    actions::{DirAction, ResultType, RunContext},
     backend::id3_wrapper::{TrackNumber, get_track_number, set_track_number_to},
+    paths::get_only_audio_files,
 };
 use std::time::SystemTime;
 
@@ -87,44 +88,35 @@ pub struct TrackSortPlanItem {
 }
 
 impl TrackSorter {
-    /// Computes mtime-sorted track numbers and `T{:03}-<name>` filenames
-    /// without renaming or modifying ID3 tags on disk.
-    pub fn plan_for_entries(entries: &[DirEntry]) -> Vec<TrackSortPlanItem> {
-        let mut indexed: Vec<(usize, &DirEntry)> = entries.iter().enumerate().collect();
-        indexed.sort_by_key(|(_, entry)| {
-            entry
+    fn sort_by_mtime_indexes(entries: &[DirEntry]) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..entries.len()).collect();
+        order.sort_by_cached_key(|&idx| {
+            entries[idx]
                 .metadata()
-                .and_then(|m| m.modified())
-                .expect("Something did not have an mtime")
-        });
-
-        indexed
-            .into_iter()
-            .enumerate()
-            .map(|(sort_idx, (_, entry))| {
-                let track_number = (sort_idx + 1) as u32;
-                let old_name = entry.file_name().to_string_lossy().into_owned();
-                TrackSortPlanItem {
-                    entry: entry.path(), // or store index / PathBuf instead of cloning DirEntry
-                    track_number,
-                    planned_file_name: numbered_name(track_number as usize, &old_name),
-                }
-            })
-            .collect()
-    }
-
-    pub fn plan(dir: &Path) -> Vec<TrackSortPlanItem> {
-        let mut entries = get_only_audio_files(dir);
-        entries.sort_by_cached_key(|e| {
-            e.metadata()
                 .and_then(|m| m.modified())
                 .unwrap_or(SystemTime::UNIX_EPOCH)
         });
+        order
+    }
 
-        entries
-            .iter()
+    //It intentionally ignores entries of the form: 10. Track, 1. Track,
+    //We want to see if they are sorted alphabetically so that non
+    //mp3-id3 aware apps can still show them in order.
+    fn sort_by_name_indexes(entries: &[DirEntry]) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..entries.len()).collect();
+        order.sort_by_cached_key(|&idx| entries[idx].file_name());
+        order
+    }
+    /// Computes mtime-sorted track numbers and `T{:03}-<name>` filenames
+    /// without renaming or modifying ID3 tags on disk.
+    pub fn plan(entries: &[DirEntry]) -> Vec<TrackSortPlanItem> {
+        let order = Self::sort_by_mtime_indexes(entries);
+
+        order
+            .into_iter()
             .enumerate()
-            .map(|(i, entry)| {
+            .map(|(i, idx)| {
+                let entry = &entries[idx];
                 let track_number = (i + 1) as u32;
                 let source_name = entry.file_name().to_string_lossy().into_owned();
                 let planned_name = numbered_name(track_number as usize, &source_name);
@@ -135,6 +127,15 @@ impl TrackSorter {
                 }
             })
             .collect()
+    }
+
+    pub fn check(entries: &[DirEntry]) -> Result<String, String> {
+        let mtime_order = Self::sort_by_mtime_indexes(entries);
+        let name_order = Self::sort_by_name_indexes(entries);
+        match mtime_order == name_order {
+            false => Err("Not already sorted.".to_owned()),
+            true => Ok("Sorted already.".to_owned()),
+        }
     }
 }
 

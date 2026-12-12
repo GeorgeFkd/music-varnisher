@@ -1,14 +1,15 @@
 use std::{collections::BTreeMap, fs::DirEntry, path::Path};
 
 use crate::{
-    actions::{DirAction, ResultType, RunContext, get_only_audio_files},
+    actions::{DirAction, ResultType, RunContext},
     backend::{
         id3_wrapper::{
-            ErrorType, get_artist_from, get_id3_album_name_from, get_title_from,
-            set_artist_to, set_id3_album_name_to,
+            ErrorType, get_artist_from, get_id3_album_name_from, get_title_from, set_artist_to,
+            set_id3_album_name_to,
         },
         track_lookup::find_album_for_track,
     },
+    paths::get_only_audio_files,
 };
 
 pub struct AlbumTagger;
@@ -171,11 +172,8 @@ pub struct ArtistPlanResult {
 
 impl AlbumTagger {
     /// Resolves album metadata for planning without mutating files on disk.
-    pub fn plan_for_entries(
-        entries: &[DirEntry],
-        lookup: impl Fn(Option<&str>, &str) -> Result<String, ErrorType>,
-    ) -> AlbumPlanResult {
-        match resolve_album(entries, lookup) {
+    pub fn plan(entries: &[DirEntry]) -> AlbumPlanResult {
+        match resolve_album(entries, find_album_for_track) {
             Ok(album) => AlbumPlanResult {
                 album: Some(album),
                 warning: None,
@@ -186,15 +184,11 @@ impl AlbumTagger {
             },
         }
     }
-
-    pub fn plan(dir: &Path) -> AlbumPlanResult {
-        Self::plan_for_entries(&get_only_audio_files(dir), find_album_for_track)
-    }
 }
 
 impl ArtistTagger {
     /// Resolves artist metadata for planning without mutating files on disk.
-    pub fn plan_for_entries(entries: &[DirEntry]) -> ArtistPlanResult {
+    pub fn plan(entries: &[DirEntry]) -> ArtistPlanResult {
         match resolve_artist(entries) {
             Ok(artist) => ArtistPlanResult {
                 artist: Some(artist),
@@ -205,10 +199,6 @@ impl ArtistTagger {
                 warning: Some(warning),
             },
         }
-    }
-
-    pub fn plan(dir: &Path) -> ArtistPlanResult {
-        Self::plan_for_entries(&get_only_audio_files(dir))
     }
 }
 
