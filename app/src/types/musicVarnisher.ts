@@ -30,6 +30,17 @@ export interface GlobalSettings {
   plugins: PluginConfig[];
 }
 
+export interface AppConfig {
+  sourceFolder: string;
+  global: GlobalSettings;
+}
+
+export interface LoadedConfig {
+  path: string;
+  config: AppConfig | null;
+  error: string | null;
+}
+
 export interface FolderOverride {
   destinationFolder: string | null;
   plugins: PluginConfig[];
@@ -50,6 +61,11 @@ export interface PlannedTrack {
   reviewPrompt: string | null;
 }
 
+export interface TagConflict {
+  field: "album" | "artist";
+  names: string[];
+}
+
 export interface PlannedSubfolder {
   id: string;
   name: string;
@@ -60,6 +76,7 @@ export interface PlannedSubfolder {
   prompt: string | null;
   tracks: PlannedTrack[];
   warnings: string[];
+  conflicts: TagConflict[];
 }
 
 export interface Plan {

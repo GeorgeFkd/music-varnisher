@@ -18,6 +18,24 @@ pub struct GlobalSettings {
     pub plugins: Vec<PluginConfig>,
 }
 
+/// What is remembered between runs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppConfig {
+    #[serde(default)]
+    pub source_folder: String,
+    pub global: GlobalSettings,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadedConfig {
+    pub path: String,
+    /// `None` if nothing was saved yet or the file could not be read
+    pub config: Option<AppConfig>,
+    pub error: Option<String>,
+}
+
 /// User-owned overrides and pinned values per subfolder hash ID.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +71,21 @@ fn default_true() -> bool {
     true
 }
 
+/// The files of a folder disagree on a tag, so the user has to pick one of the names.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagConflict {
+    pub field: ConflictField,
+    pub names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConflictField {
+    Album,
+    Artist,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlannedSubfolder {
@@ -69,6 +102,9 @@ pub struct PlannedSubfolder {
     pub tracks: Vec<PlannedTrack>,
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// Kept apart from `warnings`, as the names can be picked in the UI
+    #[serde(default)]
+    pub conflicts: Vec<TagConflict>,
 }
 
 /// Calculated, UI-editable execution plan produced by `calculate_plan`

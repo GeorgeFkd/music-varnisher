@@ -5,6 +5,8 @@ import {
   scanMusicFolder,
   calculatePlan,
   executePlan,
+  loadConfig,
+  saveConfig,
   type FolderScan,
 } from "../api/musicVarnisher.ts";
 import type {
@@ -24,12 +26,23 @@ const INITIAL_GLOBAL: GlobalSettings = {
   destinationFolder: "~/Music/Organized",
   plugins: [
     { name: "album_tagging", enabled: true, options: [] },
+    { name: "album_lookup", enabled: false, options: [] },
     { name: "track_sorting", enabled: true, options: [] },
     { name: "volume_normalisation", enabled: false, options: [] },
     { name: "cover_art", enabled: true, options: ["cover.jpg", "unify_tracks"] },
     { name: "name_shortening", enabled: true, options: [] }
   ],
 };
+
+/** Saved settings win, but plugins added since they were saved get their defaults. */
+function withDefaults(saved: GlobalSettings): GlobalSettings {
+  return {
+    ...saved,
+    plugins: INITIAL_GLOBAL.plugins.map(
+      (plugin) => saved.plugins.find((p) => p.name === plugin.name) ?? plugin
+    ),
+  };
+}
 
 function createDefaultOverride(): FolderOverride {
   return {
@@ -57,7 +70,28 @@ export function useMusicVarnisher() {
   const [reviewed, setReviewed] = useState<Record<string, boolean>>({});
   const [baseline, setBaseline] = useState<Plan | null>(null);
 
+  const [configPath, setConfigPath] = useState<string | null>(null);
+  // Stays false if the config file is broken, so it doesn't get overwritten
+  const [canSaveConfig, setCanSaveConfig] = useState<boolean>(false);
+
   const [executeProgress, setExecuteProgress] = useState<ExecuteProgress | null>(null);
+
+  async function scanFolder(folder: string) {
+    setIsBusy(true);
+    try {
+      const scanResult = await scanMusicFolder(folder);
+      setFolderScan(scanResult);
+      setStatusMessage(
+        `Scanned ${folder}: ${scanResult.summary.totalMp3s} MP3(s) across ${scanResult.summary.subfolderCount} subfolder(s).`
+      );
+    } catch (err) {
+      setFolderScan(null);
+      setErrorMessage(String(err));
+      setStatusMessage("Folder scan failed.");
+    } finally {
+      setIsBusy(false);
+    }
+  }
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -72,7 +106,45 @@ export function useMusicVarnisher() {
     };
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
 
+    async function restoreConfig() {
+      try {
+        const { path, config, error } = await loadConfig();
+        if (cancelled) return;
+        setConfigPath(path);
+        if (error) {
+          setErrorMessage(
+            `${error}. Using the default settings. Changes won't be remembered until the file is fixed or deleted and the app is restarted.`
+          );
+          return;
+        }
+        if (config) {
+          setGlobal(withDefaults(config.global));
+          setSourceFolder(config.sourceFolder);
+        }
+        setCanSaveConfig(true);
+        if (config?.sourceFolder) {
+          await scanFolder(config.sourceFolder);
+        }
+      } catch (err) {
+        if (!cancelled) setErrorMessage(String(err));
+      }
+    }
+
+    void restoreConfig();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!canSaveConfig) return;
+    saveConfig({ sourceFolder, global }).catch((err) =>
+      setErrorMessage(String(err))
+    );
+  }, [canSaveConfig, sourceFolder, global]);
 
   async function pickSourceFolder() {
     setErrorMessage(null);
@@ -90,20 +162,7 @@ export function useMusicVarnisher() {
     setBaseline(null);
     setReviewGroup({});
     setReviewed({});
-    setIsBusy(true);
-
-    try {
-      const scanResult = await scanMusicFolder(selected);
-      setFolderScan(scanResult);
-      setStatusMessage(
-        `Scanned ${selected}: ${scanResult.summary.totalMp3s} MP3(s) across ${scanResult.summary.subfolderCount} subfolder(s).`
-      );
-    } catch (err) {
-      setErrorMessage(String(err));
-      setStatusMessage("Folder scan failed.");
-    } finally {
-      setIsBusy(false);
-    }
+    await scanFolder(selected);
   }
 
   async function pickDestinationFolder() {
@@ -115,10 +174,6 @@ export function useMusicVarnisher() {
     if (typeof selected === "string" && selected.length > 0) {
       setGlobal((prev) => ({ ...prev, destinationFolder: selected }));
     }
-  }
-
-  function setDestinationFolder(destinationFolder: string) {
-    setGlobal((prev) => ({ ...prev, destinationFolder }));
   }
 
   function toggleGlobalPlugin(pluginName: string) {
@@ -272,9 +327,9 @@ export function useMusicVarnisher() {
     reviewGroup,
     baseline,
     executeProgress,
+    configPath,
     pickSourceFolder,
     pickDestinationFolder,
-    setDestinationFolder,
     toggleGlobalPlugin,
     setSubfolderOverrideField,
     setSubfolderDestinationOverride,

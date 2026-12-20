@@ -1,43 +1,55 @@
-import { open } from "@tauri-apps/plugin-dialog";
+import { useState } from "react";
 import type { GlobalSettings } from "../types/musicVarnisher.ts";
+import { InfoButton } from "./InfoButton";
+import { Modal } from "./Modal";
 import styles from "./GlobalSettingsSection.module.css";
 
 export interface GlobalSettingsSectionProps {
   global: GlobalSettings;
+  configPath: string | null;
   highlightDestination?: boolean;
   globalPrompt?: string | null;
   onTogglePlugin: (pluginName: string) => void;
-  onDestinationChange: (value: string) => void;
   onPickDestination: () => void;
 }
 
 export function GlobalSettingsSection({
   global,
+  configPath,
   highlightDestination = false,
   globalPrompt = null,
   onTogglePlugin,
-  onDestinationChange,
-  onPickDestination
+  onPickDestination,
 }: GlobalSettingsSectionProps) {
+  const [isConfigInfoOpen, setIsConfigInfoOpen] = useState<boolean>(false);
+
   function isPluginEnabled(name: string, fallback = false): boolean {
     return global.plugins.find((p) => p.name === name)?.enabled ?? fallback;
   }
 
-  async function handleSelectDestinationFolder() {
-    const selectedPath = await open({
-      directory: true,
-      title: "Select Destination Folder",
-    });
-    if (typeof selectedPath === "string" && selectedPath.length > 0) {
-      onDestinationChange(selectedPath);
-    }
-  }
-
   return (
     <section className={styles.section} aria-labelledby="global-settings-heading">
-      <h2 id="global-settings-heading" className={styles.sectionHeading}>
-        Global Settings
-      </h2>
+      <div className={styles.headingRow}>
+        <h2 id="global-settings-heading" className={styles.sectionHeading}>
+          Global Settings
+        </h2>
+        <InfoButton
+          label="Where settings are saved"
+          onClick={() => setIsConfigInfoOpen(true)}
+        />
+      </div>
+
+      <Modal
+        title="Saved settings"
+        isOpen={isConfigInfoOpen}
+        onClose={() => setIsConfigInfoOpen(false)}
+      >
+        <p>
+          The global settings, the music folder and the destination folder are
+          remembered in this file:
+        </p>
+        <p className={styles.configPath}>{configPath ?? "Not available"}</p>
+      </Modal>
 
       {globalPrompt && (
         <div role="status">
@@ -58,6 +70,22 @@ export function GlobalSettingsSection({
               />
               <span>Album Tagging</span>
             </label>
+
+            <div className={`${styles.actionWithNote} ${styles.nestedAction}`}>
+              <label className={styles.checkboxLabel}>
+                <input
+                  type="checkbox"
+                  checked={isPluginEnabled("album_lookup", false)}
+                  disabled={!isPluginEnabled("album_tagging", true)}
+                  onChange={() => onTogglePlugin("album_lookup")}
+                />
+                <span>Look up missing albums online</span>
+              </label>
+              <span className={styles.helperNote}>
+                (sends track titles and artists to MusicBrainz, takes several
+                seconds per folder)
+              </span>
+            </div>
 
             <label className={styles.checkboxLabel}>
               <input
@@ -103,7 +131,7 @@ export function GlobalSettingsSection({
             <button
               type="button"
               className={styles.selectFolderBtn}
-              onClick={() => void handleSelectDestinationFolder()}
+              onClick={onPickDestination}
             >
               Select destination folder
             </button>

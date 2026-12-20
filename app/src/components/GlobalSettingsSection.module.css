@@ -4,8 +4,31 @@
   gap: 0.6rem;
 }
 
+.headingRow {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.configPath {
+  margin-top: 0.5rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: 6px;
+  background-color: #f4f4f5;
+  color: #18181b;
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.nestedAction {
+  padding-left: 1.5rem;
+}
+
 .sectionHeading {
   margin: 0;
+  color: #18181b;
   font-size: 1.2rem;
   font-weight: 600;
 }
@@ -84,6 +107,7 @@
 .fieldRow {
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 0.3rem;
 }
 

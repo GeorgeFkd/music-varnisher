@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod config;
 pub mod types;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -18,7 +19,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::scan_music_folder,
             commands::calculate_plan,
-            commands::execute_plan
+            commands::execute_plan,
+            config::load_config,
+            config::save_config
         ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");

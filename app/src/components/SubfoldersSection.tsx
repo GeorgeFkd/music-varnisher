@@ -118,7 +118,7 @@ export function SubfoldersSection({
                 <details
                   key={folder.id}
                   className={folderClass}
-                  open={showReviewState || undefined}
+                  open={(inReviewGroup && !isReviewed) || undefined}
                 >
                   <summary className={styles.folderSummary}>
                     <span className={styles.folderName} title={folder.name}>
@@ -145,14 +145,29 @@ export function SubfoldersSection({
                   </summary>
 
                   <div className={styles.folderBody}>
-                    {sub?.needsReview && sub.prompt && (
-                      <div className={styles.alert} role="alert">
-                        <p>{sub.prompt}</p>
+                    {sub?.conflicts.map((conflict) => (
+                      <div key={conflict.field} className={styles.conflict}>
+                        <span>
+                          Conflicting {conflict.field} names, click one to use it:
+                        </span>
+                        {conflict.names.map((name) => (
+                          <button
+                            key={name}
+                            type="button"
+                            className={styles.conflictName}
+                            aria-pressed={sub[conflict.field] === name}
+                            onClick={() =>
+                              onUpdateField(folder.id, conflict.field, name)
+                            }
+                          >
+                            {name}
+                          </button>
+                        ))}
                       </div>
-                    )}
+                    ))}
 
-                    {sub && sub.warnings.length > 0 && (
-                      <ul className={styles.warnings}>
+                    {sub?.needsReview && sub.warnings.length > 0 && (
+                      <ul className={styles.warnings} role="alert">
                         {sub.warnings.map((warn, idx) => (
                           <li key={`${folder.id}-warn-${idx}`}>{warn}</li>
                         ))}
@@ -222,6 +237,18 @@ export function SubfoldersSection({
                       </label>
                     </div>
 
+                    {inReviewGroup && (
+                      <div className={styles.reviewActions}>
+                        <button
+                          type="button"
+                          className={isReviewed ? styles.reviewBtnDone : styles.reviewBtn}
+                          onClick={() => onToggleReviewed(folder.id)}
+                        >
+                          {isReviewed ? "Reviewed ✓ (click to undo)" : "Mark as reviewed"}
+                        </button>
+                      </div>
+                    )}
+
                     {sub && sub.tracks.length > 0 && (
                       <div className={styles.tableWrap}>
                         <table className={styles.table}>
@@ -283,18 +310,6 @@ export function SubfoldersSection({
                             ))}
                           </tbody>
                         </table>
-                      </div>
-                    )}
-
-                    {inReviewGroup && (
-                      <div className={styles.reviewActions}>
-                        <button
-                          type="button"
-                          className={isReviewed ? styles.reviewBtnDone : styles.reviewBtn}
-                          onClick={() => onToggleReviewed(folder.id)}
-                        >
-                          {isReviewed ? "Reviewed ✓ (click to undo)" : "Mark as reviewed"}
-                        </button>
                       </div>
                     )}
                   </div>

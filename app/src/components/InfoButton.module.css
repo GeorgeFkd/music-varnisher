@@ -1,0 +1,19 @@
+.infoBtn {
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 999px;
+  border: 1px solid #a1a1aa;
+  background-color: #fafafa;
+  color: #27272a;
+  font-size: 0.85rem;
+  font-style: italic;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.infoBtn:hover {
+  background-color: #e4e4e7;
+}

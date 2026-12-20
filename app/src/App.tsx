@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMusicVarnisher } from "./hooks/useMusicVarnisher";
 import { GlobalSettingsSection } from "./components/GlobalSettingsSection";
 import { SubfoldersSection } from "./components/SubfoldersSection";
+import { InfoButton } from "./components/InfoButton";
 import { InfoModal } from "./components/InfoModal";
 import { ActionFooter } from "./components/ActionFooter";
 import styles from "./App.module.css";
@@ -26,24 +27,20 @@ export function App() {
           >
             Select music folder
           </button>
-          <button
-            type="button"
-            className={styles.infoBtn}
+          <span className={styles.folderPath}>{mv.sourceFolder}</span>
+          <InfoButton
+            label="About Music Varnisher"
             onClick={() => setIsInfoModalOpen(true)}
-            aria-label="Music Varnisher info"
-            title="More info"
-          >
-            i
-          </button>
+          />
         </section>
 
         <GlobalSettingsSection
           global={mv.global}
+          configPath={mv.configPath}
           highlightDestination={mv.plan?.highlightDestination ?? false}
           globalPrompt={mv.plan?.globalPrompt ?? null}
           onTogglePlugin={mv.toggleGlobalPlugin}
-          onDestinationChange={mv.setDestinationFolder}
-          onPickDestination={() => mv.pickDestinationFolder()}
+          onPickDestination={() => void mv.pickDestinationFolder()}
         />
 
         <SubfoldersSection

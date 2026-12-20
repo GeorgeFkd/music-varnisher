@@ -2,7 +2,9 @@ use crate::types::{self, CalculatePlanRequest};
 use music_varnisher::actions::album_tagger::{AlbumTagger, ArtistTagger};
 use music_varnisher::actions::name_shortener::NameShortener;
 use music_varnisher::actions::{TrackSorter, numbered_name};
+use music_varnisher::backend::album_lookup::MusicCatalog;
 use music_varnisher::backend::id3_wrapper::{TrackNumber, get_title_from};
+use music_varnisher::backend::musicbrainz::MusicBrainz;
 use music_varnisher::backend::scanner::{FolderScan, scan};
 use music_varnisher::ids::*;
 use music_varnisher::paths::*;
@@ -62,14 +64,24 @@ fn choose_pinned_album_or_recalculate(
     prev: Option<&PlannedSubfolder>,
     plugins: &[PluginConfig],
     warnings: &mut Vec<String>,
+    conflicts: &mut Vec<TagConflict>,
 ) -> String {
     let pinned_album = ovr.filter(|o| o.pinned_album).and_then(|o| o.album.clone());
     let prev_album = prev.map(|p| p.album.clone()).filter(|a| !a.is_empty());
     match pinned_album.or(prev_album) {
         Some(album) => album,
         None if plugin_enabled(plugins, "album_tagging") => {
-            let plan = AlbumTagger::plan(entries);
-            warnings.extend(plan.warning);
+            let catalog: Option<&dyn MusicCatalog> =
+                plugin_enabled(plugins, "album_lookup").then_some(&MusicBrainz);
+            let plan = AlbumTagger::plan(entries, catalog);
+            if plan.conflicting_names.is_empty() {
+                warnings.extend(plan.warning);
+            } else {
+                conflicts.push(TagConflict {
+                    field: ConflictField::Album,
+                    names: plan.conflicting_names,
+                });
+            }
             plan.album.unwrap_or_default()
         }
         None => String::new(),
@@ -87,6 +99,7 @@ fn choose_pinned_artist_or_recalculate(
     prev: Option<&PlannedSubfolder>,
     plugins: &[PluginConfig],
     warnings: &mut Vec<String>,
+    conflicts: &mut Vec<TagConflict>,
 ) -> String {
     // Same priority for the artist. Reading tags is local and cheap, so it's always computed.
     let pinned_artist = ovr
@@ -97,7 +110,14 @@ fn choose_pinned_artist_or_recalculate(
         Some(artist) => artist,
         None if plugin_enabled(plugins, "album_tagging") => {
             let plan = ArtistTagger::plan(entries);
-            warnings.extend(plan.warning);
+            if plan.conflicting_names.is_empty() {
+                warnings.extend(plan.warning);
+            } else {
+                conflicts.push(TagConflict {
+                    field: ConflictField::Artist,
+                    names: plan.conflicting_names,
+                });
+            }
             plan.artist.unwrap_or_default()
         }
         None => String::new(),
@@ -133,15 +153,23 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
         .and_then(|p| p.subfolders.get(&folder_id));
 
     let mut warnings = Vec::new();
+    let mut conflicts = Vec::new();
 
-    let album =
-        choose_pinned_album_or_recalculate(&entries, ovr, prev, &req.global.plugins, &mut warnings);
+    let album = choose_pinned_album_or_recalculate(
+        &entries,
+        ovr,
+        prev,
+        &req.global.plugins,
+        &mut warnings,
+        &mut conflicts,
+    );
     let artist = choose_pinned_artist_or_recalculate(
         &entries,
         ovr,
         prev,
         &req.global.plugins,
         &mut warnings,
+        &mut conflicts,
     );
 
     let destination = ovr
@@ -212,7 +240,7 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
         prev.map(|p| p.tracks.clone()).unwrap_or_default()
     };
 
-    let needs_review = !warnings.is_empty() || missing_metadata;
+    let needs_review = !warnings.is_empty() || !conflicts.is_empty() || missing_metadata;
     let prompt = warnings.first().cloned();
 
     Some(PlannedSubfolder {
@@ -225,6 +253,7 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
         prompt,
         tracks,
         warnings,
+        conflicts,
     })
 }
 

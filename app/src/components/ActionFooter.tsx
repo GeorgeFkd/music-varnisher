@@ -18,7 +18,7 @@ export function ActionFooter({
   onExecutePlan,
 }: ActionFooterProps) {
   return (
-    <>
+    <div className={styles.footer}>
       <div className={styles.statusBar} aria-live="polite">
         {isBusy ? "Working..." : statusMessage}
       </div>
@@ -48,6 +48,6 @@ export function ActionFooter({
           Execute
         </button>
       </div>
-    </>
+    </div>
   );
 }
