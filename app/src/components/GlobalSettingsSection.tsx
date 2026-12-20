@@ -153,6 +153,21 @@ export function GlobalSettingsSection({
                 (sends artist and album names to MusicBrainz, in the background)
               </span>
             </div>
+
+            <div className={styles.actionWithNote}>
+              <label className={styles.checkboxLabel}>
+                <input
+                  type="checkbox"
+                  checked={isPluginEnabled("lyrics_lookup", false)}
+                  onChange={() => onTogglePlugin("lyrics_lookup")}
+                />
+                <span>Download missing lyrics</span>
+              </label>
+              <span className={styles.helperNote}>
+                (sends artist, title, album and length of songs to LRCLIB, in
+                the background)
+              </span>
+            </div>
           </div>
         </div>
 

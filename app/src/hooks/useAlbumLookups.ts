@@ -1,8 +1,16 @@
 import { useRef, useState } from "react";
-import { lookUpAlbum, lookUpCover } from "../api/musicVarnisher.ts";
-import type { CoverOption } from "../types/musicVarnisher.ts";
+import {
+  lookUpAlbum,
+  lookUpCover,
+  lookUpLyrics,
+} from "../api/musicVarnisher.ts";
+import type {
+  CoverOption,
+  LyricsQuery,
+  LyricsRef,
+} from "../types/musicVarnisher.ts";
 
-export type LookupKind = "album" | "cover";
+export type LookupKind = "album" | "cover" | "lyrics";
 
 interface Answer {
   /** Passes the result on, null if nothing was found */
@@ -22,7 +30,7 @@ interface QueuedLookup {
 
 export interface LookupState {
   status: "pending" | "found" | "failed";
-  /** Why it failed */
+  /** Why it failed, or details about what was found */
   message: string | null;
 }
 
@@ -51,7 +59,7 @@ export function lookupState(
 }
 
 /**
- * Looks up albums and covers online one by one in the background, as the service allows only
+ * Looks up albums, covers and lyrics online one by one in the background, as the service allows only
  * about one search per second. Results are reported as they arrive, more can be added while it
  * is running, and it can be stopped at any time.
  */
@@ -136,7 +144,7 @@ export function useAlbumLookups(cacheFile: string) {
 
       if (!lookup.isSkipped) {
         const state: LookupState = answer.apply
-          ? { status: "found", message: null }
+          ? { status: "found", message: answer.message }
           : { status: "failed", message: answer.message };
         setStates((prev) => ({
           ...prev,
@@ -220,12 +228,42 @@ export function useAlbumLookups(cacheFile: string) {
     );
   }
 
+  /** All songs of a folder are one lookup. */
+  function findLyrics(
+    parentFolder: string,
+    folders: { id: string; name: string; tracks: LyricsQuery[] }[],
+    onFound: (id: string, found: Record<string, LyricsRef>) => void
+  ) {
+    enqueue(
+      folders.map(({ id, name, tracks }) => ({
+        kind: "lyrics",
+        id,
+        label: name,
+        look: async () => {
+          const { found, ...rest } = await lookUpLyrics(
+            parentFolder,
+            name,
+            tracks,
+            cacheFile
+          );
+          const hasFound = Object.keys(found).length > 0;
+          return {
+            ...rest,
+            cacheProblem: null,
+            apply: hasFound ? () => onFound(id, found) : null,
+          };
+        },
+      }))
+    );
+  }
+
   return {
     states,
     progress,
     problem,
     findAlbums,
     findCovers,
+    findLyrics,
     cancel,
     reset,
     skip,

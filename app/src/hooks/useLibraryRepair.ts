@@ -44,6 +44,7 @@ const NO_DECISIONS: RepairDecisions = {
   onlineAlbum: null,
   cover: null,
   onlineCover: null,
+  onlineLyrics: {},
   skipped: [],
 };
 
@@ -77,6 +78,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
   const latestRequest = useRef<Record<string, number>>({});
   // The names that covers were already searched with
   const searchedCovers = useRef<Record<string, string>>({});
+  const searchedLyrics = useRef<Record<string, string>>({});
 
   useEffect(() => {
     const unlisten = listen<ExecuteProgress>("repair-progress", (event) => {
@@ -103,6 +105,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
     lookups.reset();
     latestRequest.current = {};
     searchedCovers.current = {};
+    searchedLyrics.current = {};
     updateCheck(null);
     updateFolders(() => []);
     setResult(null);
@@ -128,6 +131,26 @@ export function useLibraryRepair(mv: MusicVarnisher) {
     lookups.findCovers(
       albums,
       (name, cover) => void recheck(name, { onlineCover: cover })
+    );
+  }
+
+  /** Looks for the lyrics of songs without timed ones, once for the same names. */
+  function findMissingLyrics(reports: { name: string; report: FolderReport }[]) {
+    const libraryFolder = latestCheck.current?.libraryFolder;
+    if (!libraryFolder || !isPluginOn(mv.global, "lyrics_lookup")) return;
+    const missing = [];
+    for (const { name, report } of reports) {
+      const songs = report.lyricsQueries;
+      // The album only helps the search, so a new one is no reason to repeat it
+      const key = JSON.stringify(songs.map((q) => [q.file, q.artist, q.title]));
+      if (songs.length === 0 || searchedLyrics.current[name] === key) continue;
+      searchedLyrics.current[name] = key;
+      missing.push({ id: name, name, tracks: songs });
+    }
+    lookups.findLyrics(
+      libraryFolder,
+      missing,
+      (name, found) => void recheck(name, { onlineLyrics: found })
     );
   }
 
@@ -192,6 +215,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
         (name, album) => void recheck(name, { onlineAlbum: album })
       );
       findMissingCovers(latestFolders.current);
+      findMissingLyrics(latestFolders.current);
     } catch (err) {
       setErrorMessage(String(err));
     } finally {
@@ -252,6 +276,11 @@ export function useLibraryRepair(mv: MusicVarnisher) {
       patch = { ...patch, onlineCover: null };
       delete searchedCovers.current[name];
     }
+    if (patch.artist || patch.kind) {
+      lookups.skip("lyrics", name);
+      patch = { ...patch, onlineLyrics: {} };
+      delete searchedLyrics.current[name];
+    }
     setResult(null);
     setErrorMessage(null);
     void recheck(name, patch);
@@ -282,6 +311,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
           prev.map((f) => (f.name === name ? { ...f, report } : f))
         );
         if (!decisions.cover) findMissingCovers([{ name, report }]);
+        findMissingLyrics([{ name, report }]);
       }
     } catch (err) {
       setErrorMessage(String(err));

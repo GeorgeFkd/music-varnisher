@@ -10,6 +10,7 @@ use crate::types::{
 use music_varnisher::actions::library_repair::{Fix, FolderReport, TrackRepair, check_folder};
 use music_varnisher::backend::cover::load_cover;
 use music_varnisher::backend::id3_wrapper::{TagChanges, write_tag_changes};
+use music_varnisher::backend::lyrics::load_lyrics;
 use music_varnisher::backend::video_list::{OfficialVideo, update_video_list};
 use music_varnisher::paths::{
     check_destination_outside_library, expand_tilde, is_plain_name, resolve_path,
@@ -237,6 +238,12 @@ fn plan_repair(
         for mut track in repair.tracks {
             if track.gets_cover {
                 track.tags.cover = cover.clone();
+            }
+            if let Some(found) = &track.lyrics {
+                let lyrics = load_lyrics(found).map_err(|e| {
+                    format!("The lyrics for {:?} can't be used: {e}", track.file_name)
+                })?;
+                track.tags.lyrics = Some(lyrics);
             }
             if !is_plain_name(&track.target_name) {
                 return Err(format!("Invalid file name: {:?}", track.target_name));
@@ -594,7 +601,7 @@ mod tests {
             album: Some("Album".to_owned()),
             title: Some(title.to_owned()),
             number: Some(number),
-            cover: None,
+            ..Default::default()
         };
         write_tag_changes(&path, &tags).unwrap();
         let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
@@ -742,6 +749,43 @@ mod tests {
             "Fine/cover.jpg",
         ];
         assert_eq!(files, expected.map(PathBuf::from));
+    }
+
+    #[test]
+    fn found_lyrics_reach_the_copy_and_the_library() {
+        use music_varnisher::backend::lyrics::{LyricsState, describe_lyrics_file};
+        let root = create_library("repair-lyrics");
+        let library = root.0.join("Library");
+        let file = "01. One.mp3";
+        let cached = root.0.join("found.lrc");
+        fs::write(&cached, "[00:02.00]Words").unwrap();
+        let mut req = request(&root, &["Fine"]);
+        let decisions = req.decisions.get_mut("Fine").unwrap();
+        let found = describe_lyrics_file(&cached).unwrap();
+        decisions.online_lyrics.insert(file.to_owned(), found);
+        let state = |library: &Path| {
+            let tags = read_track_tags(&library.join("Fine").join(file)).unwrap();
+            (tags.title.unwrap(), tags.lyrics)
+        };
+        let before = snapshot(&library);
+
+        fs::write(&cached, "[00:02.00]Changed").unwrap();
+        assert!(create_repaired_copy_impl(req.clone(), |_| {}).is_err());
+        assert!(repair_in_place_impl(req.clone(), |_| {}).is_err());
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 2, "no copy");
+
+        fs::write(&cached, "[00:02.00]Words").unwrap();
+        create_repaired_copy_impl(req.clone(), |_| {}).unwrap();
+        assert_eq!(snapshot(&library), before, "the library was modified");
+        let expected = ("One".to_owned(), LyricsState::Timed);
+        assert_eq!(state(&root.0.join("Library (repaired)")), expected);
+
+        let result = repair_in_place_impl(req.clone(), |_| {}).unwrap();
+        assert_eq!((result.error, result.changed_files), (None, 1));
+        assert_eq!(state(&library), expected);
+        let again = check_folder(&library.join("Fine"), &req.decisions["Fine"], &[], false);
+        let report = again.unwrap().report;
+        assert!(report.fixes.is_empty() && report.lyrics_queries.is_empty());
     }
 
     #[test]

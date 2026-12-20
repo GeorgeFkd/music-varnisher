@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { inspectImage, loadCover } from "../api/musicVarnisher.ts";
+import { inspectImage } from "../api/musicVarnisher.ts";
 import type {
   CoverChoice,
   CoverOption,
   CoverReport,
 } from "../types/musicVarnisher.ts";
+import { useCoverUrl } from "../hooks/useCoverUrl";
+import { CoverZoom } from "./CoverZoom";
 import styles from "./CoverChoices.module.css";
 
 export interface CoverChoicesProps {
@@ -22,12 +24,14 @@ const HINTS: Record<CoverReport["state"], string> = {
   incomplete: "Tracks without a cover get this one:",
   different: "All tracks get the selected cover, click another one to change it:",
   playlist:
-    "Every track has its own cover, so this looks like a playlist. Choose an image of your own for all of them, or keep them as they are.",
+    "Every track has its own cover, so this looks like a playlist. Click one to use it for all tracks, choose an image of your own, or keep them as they are.",
   missing: "There is no cover in the tracks or the folder.",
 };
 
 function labelOf({ source, trackCount }: CoverOption): string {
-  if (source.kind === "track") return `${trackCount} track(s)`;
+  if (source.kind === "track") {
+    return trackCount === 1 ? source.file : `${trackCount} tracks`;
+  }
   if (source.kind === "folder") return source.file;
   if (source.kind === "download") return "Found online";
   return source.path.split(/[/\\]/).pop() ?? "";
@@ -42,6 +46,7 @@ export function CoverChoices({
   onChoose,
 }: CoverChoicesProps) {
   const [error, setError] = useState<string | null>(null);
+  const [zoomed, setZoomed] = useState<CoverOption | null>(null);
 
   function choose(option: CoverOption) {
     setError(null);
@@ -77,58 +82,76 @@ export function CoverChoices({
           {error}
         </p>
       )}
-      <div className={styles.options}>
-        {report.options.map((option) => (
-          <button
-            key={option.id}
-            type="button"
-            className={styles.option}
-            aria-pressed={report.chosen?.id === option.id}
-            disabled={disabled}
-            onClick={() => choose(option)}
-          >
-            <CoverPreview
-              parentFolder={parentFolder}
-              folder={folder}
-              option={option}
-            />
-            <span className={styles.label} title={labelOf(option)}>
-              {labelOf(option)}
-            </span>
-            <span className={styles.size}>
-              {option.width}×{option.height}
-            </span>
-          </button>
-        ))}
-        <div className={styles.actions}>
-          <button
-            type="button"
-            className={
-              report.state === "playlist" && report.needsChoice
-                ? styles.primaryBtn
-                : styles.btn
-            }
-            disabled={disabled}
-            onClick={() => void pickImage()}
-          >
-            Choose an image…
-          </button>
-          {report.state !== "missing" || report.options.length > 0 ? (
+      {report.options.length > 0 && (
+        <div className={styles.options}>
+          {report.options.map((option) => (
             <button
+              key={option.id}
               type="button"
-              className={styles.btn}
-              aria-pressed={report.isKept}
+              className={styles.option}
+              aria-pressed={report.chosen?.id === option.id}
               disabled={disabled}
-              onClick={() => {
-                setError(null);
-                onChoose({ kind: "keep" }, null);
+              onClick={() => choose(option)}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                setZoomed(option);
               }}
             >
-              Keep as they are
+              <CoverPreview
+                parentFolder={parentFolder}
+                folder={folder}
+                option={option}
+              />
+              <span className={styles.label} title={labelOf(option)}>
+                {labelOf(option)}
+              </span>
+              <span className={styles.size}>
+                {option.width}×{option.height}
+              </span>
             </button>
-          ) : null}
+          ))}
         </div>
+      )}
+      <div className={styles.actions}>
+        <button
+          type="button"
+          className={
+            report.state === "playlist" && report.needsChoice
+              ? styles.primaryBtn
+              : styles.btn
+          }
+          disabled={disabled}
+          onClick={() => void pickImage()}
+        >
+          Choose an image…
+        </button>
+        {report.state !== "missing" || report.options.length > 0 ? (
+          <button
+            type="button"
+            className={styles.btn}
+            aria-pressed={report.isKept}
+            disabled={disabled}
+            onClick={() => {
+              setError(null);
+              onChoose({ kind: "keep" }, null);
+            }}
+          >
+            Keep as they are
+          </button>
+        ) : null}
+        {report.options.length > 0 && (
+          <span className={styles.hint}>Right-click a cover to enlarge it.</span>
+        )}
       </div>
+      {zoomed && (
+        <CoverZoom
+          parentFolder={parentFolder}
+          folder={folder}
+          option={zoomed}
+          label={labelOf(zoomed)}
+          onClose={() => setZoomed(null)}
+        />
+      )}
     </div>
   );
 }
@@ -143,14 +166,12 @@ interface CoverPreviewProps {
 function CoverPreview({ parentFolder, folder, option }: CoverPreviewProps) {
   const box = useRef<HTMLSpanElement>(null);
   const [isVisible, setIsVisible] = useState<boolean>(false);
-  const [url, setUrl] = useState<string | null>(null);
-  const [hasFailed, setHasFailed] = useState<boolean>(false);
-  // The same image can come from another object after an update
-  const latestOption = useRef<CoverOption>(option);
-
-  useEffect(() => {
-    latestOption.current = option;
-  }, [option]);
+  const { url, hasFailed, onError } = useCoverUrl(
+    parentFolder,
+    folder,
+    option,
+    isVisible
+  );
 
   useEffect(() => {
     if (!box.current) return;
@@ -164,31 +185,9 @@ function CoverPreview({ parentFolder, folder, option }: CoverPreviewProps) {
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => {
-    if (!isVisible) return;
-    let objectUrl: string | null = null;
-    let isOutdated = false;
-    const { id, source } = latestOption.current;
-    loadCover(parentFolder, folder, { id, source })
-      .then((data) => {
-        if (isOutdated) return;
-        objectUrl = URL.createObjectURL(new Blob([data]));
-        setUrl(objectUrl);
-      })
-      .catch(() => {
-        if (!isOutdated) setHasFailed(true);
-      });
-    return () => {
-      isOutdated = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [isVisible, parentFolder, folder, option.id]);
-
   return (
     <span ref={box} className={styles.preview}>
-      {url && !hasFailed && (
-        <img src={url} alt="" onError={() => setHasFailed(true)} />
-      )}
+      {url && !hasFailed && <img src={url} alt="" onError={onError} />}
       {hasFailed && "No preview"}
     </span>
   );

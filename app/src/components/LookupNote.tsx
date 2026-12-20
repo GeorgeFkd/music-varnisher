@@ -7,8 +7,9 @@ export interface LookupNoteProps {
 }
 
 const FOUND: Record<LookupKind, string> = {
-  album: "Album found online.",
-  cover: "Cover found online.",
+  album: "Album found online",
+  cover: "Cover found online",
+  lyrics: "Lyrics found online",
 };
 
 /** What the online lookup of one folder is doing. */
@@ -17,9 +18,10 @@ export function LookupNote({ className, kind, state }: LookupNoteProps) {
   return (
     <p className={className}>
       {state.status === "pending" && `Looking up the ${kind} online…`}
-      {state.status === "found" && FOUND[kind]}
+      {state.status === "found" &&
+        `${FOUND[kind]}${state.message ? `: ${state.message}` : ""}.`}
       {state.status === "failed" &&
-        `Nothing was found online: ${state.message ?? "unknown reason"}.`}
+        `No ${kind === "lyrics" ? kind : `${kind} was`} found online: ${state.message ?? "unknown reason"}.`}
     </p>
   );
 }

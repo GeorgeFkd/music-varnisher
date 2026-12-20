@@ -64,7 +64,8 @@ export type FixKind =
   | "cover"
   | "titles"
   | "fileNames"
-  | "numbers";
+  | "numbers"
+  | "lyrics";
 export type NumberSource = "tags" | "fileNames" | "alphabetical";
 
 export type CoverSource =
@@ -101,6 +102,27 @@ export interface CoverLookup {
   serviceFailed: boolean;
 }
 
+export type LyricsState = "none" | "plain" | "timed";
+
+export interface LyricsRef {
+  id: string;
+  path: string;
+  state: LyricsState;
+}
+
+export interface LyricsQuery {
+  file: string;
+  artist: string;
+  title: string;
+  album: string | null;
+}
+
+export interface LyricsLookup {
+  found: Record<string, LyricsRef>;
+  message: string;
+  serviceFailed: boolean;
+}
+
 export interface RepairDecisions {
   kind: FolderKind | null;
   artist: string | null;
@@ -109,6 +131,7 @@ export interface RepairDecisions {
   onlineAlbum: string | null;
   cover: CoverChoice | null;
   onlineCover: CoverOption | null;
+  onlineLyrics: Record<string, LyricsRef>;
   skipped: FixKind[];
 }
 
@@ -131,6 +154,7 @@ export interface FolderReport {
   trackCount: number;
   isAlbumMissing: boolean;
   coverQuery: { artist: string; album: string } | null;
+  lyricsQueries: LyricsQuery[];
   unreadable: string[];
   fixes: Fix[];
 }
@@ -187,6 +211,8 @@ export interface PlannedTrack {
   included: boolean;
   needsReview: boolean;
   reviewPrompt: string | null;
+  lyricsState: LyricsState;
+  lyrics: LyricsRef | null;
 }
 
 export interface TagConflict {

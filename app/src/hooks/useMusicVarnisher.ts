@@ -17,6 +17,7 @@ import type {
   GlobalSettings,
   CoverChoice,
   CoverOption,
+  LyricsRef,
   Plan,
   PlannedSubfolder,
   PlannedTrack,
@@ -31,6 +32,7 @@ const INITIAL_GLOBAL: GlobalSettings = {
     { name: "volume_normalisation", enabled: false, options: [] },
     { name: "cover_art", enabled: true, options: ["cover.jpg", "unify_tracks"] },
     { name: "cover_lookup", enabled: false, options: [] },
+    { name: "lyrics_lookup", enabled: false, options: [] },
     { name: "name_shortening", enabled: true, options: [] }
   ],
   // The defaults come from the backend, together with the saved settings
@@ -101,13 +103,32 @@ function withChosenCover(
     ...sub,
     cover: {
       ...sub.cover,
-      options: isNew ? [...options, option] : options,
+      options: isNew ? [option, ...options] : options,
       chosen:
         choice.kind === "use" ? { id: choice.id, source: choice.source } : null,
       isKept: choice.kind === "keep",
       needsChoice: false,
       problem: null,
     },
+  };
+}
+
+/** Adds lyrics that were found online, unless the song got another name by now. */
+function withFoundLyrics(
+  sub: PlannedSubfolder,
+  searched: PlannedSubfolder,
+  found: Record<string, LyricsRef>
+): PlannedSubfolder {
+  if (sub.artist !== searched.artist) return sub;
+  return {
+    ...sub,
+    tracks: sub.tracks.map((track) => {
+      const before = searched.tracks.find((t) => t.id === track.id);
+      const lyrics = found[track.sourceFile];
+      return lyrics && before?.title === track.title
+        ? { ...track, lyrics }
+        : track;
+    }),
   };
 }
 
@@ -319,6 +340,7 @@ export function useMusicVarnisher() {
   ) {
     if (field === "album") lookups.skip("album", folderId);
     lookups.skip("cover", folderId);
+    if (field === "artist") lookups.skip("lyrics", folderId);
     const isCoverChosen = Boolean(overrides[folderId]?.cover);
     setOverrides((prev) => {
       const current = prev[folderId] ?? createDefaultOverride();
@@ -338,6 +360,9 @@ export function useMusicVarnisher() {
         // A cover that was found online belongs to the name it was searched with
         if (next.cover?.state === "missing" && !isCoverChosen) {
           next.cover = { ...next.cover, options: [], chosen: null };
+        }
+        if (field === "artist") {
+          next.tracks = next.tracks.map((t) => ({ ...t, lyrics: null }));
         }
         return { ...next, prompt: needsReview(next) ? sub.prompt : null };
       })
@@ -381,6 +406,33 @@ export function useMusicVarnisher() {
     );
   }
 
+  /** Looks for the lyrics of songs without timed ones, once their names are known. */
+  function findMissingLyrics(subfolders: PlannedSubfolder[]) {
+    if (!isPluginOn(global, "lyrics_lookup")) return;
+    const folders = subfolders
+      .filter((sub) => sub.artist.trim())
+      .map((sub) => ({
+        id: sub.id,
+        name: sub.name,
+        tracks: sub.tracks
+          .filter((t) => t.lyricsState !== "timed" && t.title.trim())
+          .map((t) => ({
+            file: t.sourceFile,
+            artist: sub.artist,
+            title: t.title,
+            album: sub.album.trim() || null,
+          })),
+      }))
+      .filter(({ tracks }) => tracks.length > 0);
+    lookups.findLyrics(sourceFolder, folders, (id, found) => {
+      const searched = subfolders.find((s) => s.id === id);
+      if (!searched) return;
+      setPlan((prev) =>
+        withSubfolder(prev, id, (sub) => withFoundLyrics(sub, searched, found))
+      );
+    });
+  }
+
   function setSubfolderDestinationOverride(
     folderId: string,
     destinationFolder: string | null
@@ -417,6 +469,8 @@ export function useMusicVarnisher() {
                     ...t,
                     ...patch,
                     titleEdited: t.titleEdited || patch.title !== undefined,
+                    // They belong to the title they were searched with
+                    lyrics: patch.title === undefined ? t.lyrics : null,
                   }
                 : t
             ),
@@ -463,10 +517,15 @@ export function useMusicVarnisher() {
           // Also there, as it isn't an edit of the user
           setBaseline(fill);
           const sub = latestPlan.current?.subfolders[id];
-          if (sub) findMissingCovers([withFoundAlbum(sub, album)]);
+          if (!sub) return;
+          const found = withFoundAlbum(sub, album);
+          findMissingCovers([found]);
+          if (!needsReview(found)) findMissingLyrics([found]);
         }
       );
       findMissingCovers(subfolders);
+      // The others are looked up once their names are settled
+      findMissingLyrics(subfolders.filter((s) => !s.needsReview));
     } catch (err) {
       setErrorMessage(String(err));
       setStatusMessage("Failed to calculate plan.");
@@ -565,6 +624,11 @@ export function useMusicVarnisher() {
       setReviewed((prev) => ({ ...prev, [folderId]: true }));
       // The names are settled now
       findMissingCovers([sub]);
+      const tracks = sub.tracks.map((track, i) => ({
+        ...track,
+        title: cleaned[i].title,
+      }));
+      findMissingLyrics([{ ...sub, tracks }]);
       if (renamed.length > 0) {
         setStatusMessage(
           `Removed "${sub.artist}" from ${renamed.length} track(s) in ${sub.name}.`

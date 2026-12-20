@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import type {
+  LyricsState,
   CoverChoice,
   CoverOption,
   FolderOverride,
@@ -12,6 +13,23 @@ import { CoverChoices } from "./CoverChoices";
 import { LookupNote } from "./LookupNote";
 import { NameChoices } from "./NameChoices";
 import styles from "./SubfoldersSection.module.css";
+
+const LYRICS_LABELS: Record<LyricsState, string> = {
+  none: "–",
+  plain: "plain",
+  timed: "timed",
+};
+
+/** What the copy will have. */
+function lyricsLabel({ lyrics, lyricsState }: PlannedTrack): string {
+  const isBetter =
+    lyrics !== null &&
+    (lyricsState === "none" ||
+      (lyricsState === "plain" && lyrics.state === "timed"));
+  return isBetter
+    ? `${LYRICS_LABELS[lyrics.state]} (new)`
+    : LYRICS_LABELS[lyricsState];
+}
 
 export interface SubfoldersSectionProps {
   folderScan: FolderScan | null;
@@ -97,6 +115,11 @@ export function SubfoldersSection({
               const album = sub?.album ?? ovr?.album ?? "";
               const customDest = ovr?.destinationFolder ?? "";
               const needsReview = sub?.needsReview ?? false;
+
+              const showLyrics =
+                sub?.tracks.some(
+                  (t) => t.lyrics !== null || t.lyricsState !== "none"
+                ) ?? false;
 
               const inReviewGroup = Boolean(reviewGroup[folder.id]);
               const isReviewed = Boolean(reviewed[folder.id]);
@@ -270,6 +293,12 @@ export function SubfoldersSection({
                       </div>
                     )}
 
+                    <LookupNote
+                      className={styles.info}
+                      kind="lyrics"
+                      state={lookupState(lookupStates, "lyrics", folder.id)}
+                    />
+
                     {inReviewGroup && (
                       <div className={styles.reviewActions}>
                         <button
@@ -290,6 +319,7 @@ export function SubfoldersSection({
                               <th>Include</th>
                               <th>#</th>
                               <th>Title</th>
+                              {showLyrics && <th>Lyrics</th>}
                               <th>Source file</th>
                               <th>Target file</th>
                             </tr>
@@ -337,6 +367,11 @@ export function SubfoldersSection({
                                     }
                                   />
                                 </td>
+                                {showLyrics && (
+                                  <td className={styles.lyrics}>
+                                    {lyricsLabel(track)}
+                                  </td>
+                                )}
                                 <td className={styles.sourceFile}>{track.sourceFile}</td>
                                 <td className={styles.sourceFile}>{track.targetRelativePath.split("/").pop()}</td>
                               </tr>

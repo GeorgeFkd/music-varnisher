@@ -4,7 +4,7 @@
 //! so what the user sees is what ends up in the repaired copy.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs, io,
     path::Path,
 };
@@ -21,6 +21,7 @@ use crate::{
     backend::{
         cover::{CoverInfo, CoverRef},
         id3_wrapper::{TagChanges, TrackNumber, read_track_tags},
+        lyrics::{LyricsRef, LyricsState},
     },
     is_audio_and_supported,
     paths::sanitize_component,
@@ -43,6 +44,7 @@ pub enum FixKind {
     Titles,
     FileNames,
     Numbers,
+    Lyrics,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +69,8 @@ pub struct RepairDecisions {
     pub cover: Option<CoverChoice>,
     /// A downloaded one, for folders without any cover
     pub online_cover: Option<CoverOption>,
+    /// Downloaded ones, by file name
+    pub online_lyrics: BTreeMap<String, LyricsRef>,
     pub skipped: Vec<FixKind>,
 }
 
@@ -101,6 +105,14 @@ pub struct CoverQuery {
     pub album: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LyricsQuery {
+    pub file: String,
+    pub artist: String,
+    pub title: String,
+    pub album: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderReport {
@@ -110,6 +122,8 @@ pub struct FolderReport {
     pub is_album_missing: bool,
     /// Set if there is no cover anywhere, to look for one online
     pub cover_query: Option<CoverQuery>,
+    /// Tracks without timed lyrics, to look for them online
+    pub lyrics_queries: Vec<LyricsQuery>,
     /// Files with broken tags. They are ignored and stay as they are.
     pub unreadable: Vec<String>,
     /// Empty if the folder is fine
@@ -122,10 +136,11 @@ pub struct TrackRepair {
     pub target_name: String,
     /// What the tags are now
     pub old_tags: TagChanges,
-    /// Without the cover, see `gets_cover`
+    /// Without the cover and the lyrics, as those are not loaded yet
     pub tags: TagChanges,
     /// True if the track gets the cover of `FolderRepair`
     pub gets_cover: bool,
+    pub lyrics: Option<LyricsRef>,
 }
 
 pub struct FolderRepair {
@@ -149,6 +164,7 @@ struct Track {
     title: Option<String>,
     tag_number: Option<TrackNumber>,
     cover: Option<CoverInfo>,
+    lyrics: LyricsState,
 }
 
 const MISSING: &str = "–";
@@ -188,6 +204,7 @@ fn load_tracks(dir: &Path) -> io::Result<(Vec<Track>, Vec<String>)> {
             title: not_blank(tags.title),
             tag_number: tags.number,
             cover: tags.cover,
+            lyrics: tags.lyrics,
         });
     }
     split_number_prefixes(&mut tracks);
@@ -298,10 +315,10 @@ pub fn check_folder(
         decisions.online_cover.as_ref(),
     )?;
     let is_cover_missing = covers.state == CoverState::Missing && !tracks.is_empty();
-    let cover_query = match (is_cover_missing, kind, &album_artist, common_album) {
+    let cover_query = match (is_cover_missing, kind, &album_artist, &common_album) {
         (true, FolderKind::Album, Some(artist), Some(album)) => Some(CoverQuery {
             artist: artist.clone(),
-            album,
+            album: album.clone(),
         }),
         _ => None,
     };
@@ -352,6 +369,21 @@ pub fn check_folder(
         name_changes.collect(),
     ));
 
+    let lyrics_queries = tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, track)| track.lyrics != LyricsState::Timed)
+        .filter_map(|(i, track)| {
+            let title = titles[i].as_ref().or(track.title.as_ref());
+            Some(LyricsQuery {
+                file: track.file_name.clone(),
+                artist: album_artist.clone().or_else(|| track.artist.clone())?,
+                title: title.unwrap_or(&cleaned_names[i]).clone(),
+                album: common_album.clone().or_else(|| track.album.clone()),
+            })
+        })
+        .collect();
+
     let names: Vec<String> = if is_enabled(FixKind::FileNames) {
         cleaned_names
     } else {
@@ -377,6 +409,15 @@ pub fn check_folder(
         fixes.push(fix);
     }
 
+    let new_lyrics: Vec<Option<&LyricsRef>> = tracks
+        .iter()
+        .map(|t| {
+            let found = decisions.online_lyrics.get(&t.file_name);
+            found.filter(|f| f.improves(t.lyrics))
+        })
+        .collect();
+    fixes.extend(lyrics_fix(&tracks, &new_lyrics));
+
     for fix in &mut fixes {
         let is_kept = fix.cover.as_ref().is_some_and(|c| c.is_kept);
         fix.enabled = !fix.needs_choice && !is_kept && is_enabled(fix.kind);
@@ -395,6 +436,7 @@ pub fn check_folder(
                 title: track.title.clone(),
                 number: track.tag_number,
                 cover: None,
+                lyrics: None,
             },
             tags: TagChanges {
                 artist: different(&new_artist, &track.artist),
@@ -402,8 +444,12 @@ pub fn check_folder(
                 title: titles[i].clone().filter(|_| is_enabled(FixKind::Titles)),
                 number: new_numbers[i].filter(|_| new_numbers[i] != track.tag_number),
                 cover: None,
+                lyrics: None,
             },
             gets_cover: new_cover.as_ref().is_some_and(|c| gets_cover(track, c)),
+            lyrics: new_lyrics[i]
+                .filter(|_| is_enabled(FixKind::Lyrics))
+                .cloned(),
         })
         .collect();
 
@@ -413,6 +459,7 @@ pub fn check_folder(
             track_count: tracks.len() + unreadable.len(),
             is_album_missing,
             cover_query,
+            lyrics_queries,
             unreadable,
             fixes,
         },
@@ -435,6 +482,32 @@ fn new_fix(kind: FixKind, problem: String) -> Fix {
         cover: None,
         changes: Vec::new(),
     }
+}
+
+fn lyrics_fix(tracks: &[Track], new_lyrics: &[Option<&LyricsRef>]) -> Option<Fix> {
+    let describe = |state| match state {
+        LyricsState::None => MISSING,
+        LyricsState::Plain => "plain lyrics",
+        LyricsState::Timed => "timed lyrics",
+    };
+    let changes: Vec<Change> = tracks
+        .iter()
+        .zip(new_lyrics)
+        .filter_map(|(track, new)| {
+            let line = |state| format!("{}: {}", track.file_name, describe(state));
+            Some(Change {
+                before: line(track.lyrics),
+                after: line(new.as_ref()?.state),
+            })
+        })
+        .collect();
+    if changes.is_empty() {
+        return None;
+    }
+    let problem = format!("Found online for {} track(s).", changes.len());
+    let mut fix = new_fix(FixKind::Lyrics, problem);
+    fix.changes = changes;
+    Some(fix)
 }
 
 /// `None` if there is nothing to do, or nothing that could be done.
@@ -754,7 +827,7 @@ mod tests {
                 album: text(album),
                 title: text(title),
                 number: (number > 0).then_some(number),
-                cover: None,
+                ..Default::default()
             };
             if !tags.is_empty() {
                 write_tag_changes(&path, &tags).unwrap();
@@ -783,6 +856,60 @@ mod tests {
             .iter()
             .map(|t| t.target_name.as_str())
             .collect()
+    }
+
+    #[test]
+    fn found_lyrics_are_used_if_they_are_better() {
+        use crate::backend::lyrics::Lyrics;
+        let dir = folder(
+            "repair-lyrics",
+            &[
+                ("01. One.mp3", "A", "B", "A - One", 1),
+                ("02. Two.mp3", "A", "B", "Two", 2),
+                ("03. Three.mp3", "A", "B", "Three", 3),
+            ],
+        );
+        let files = ["01. One.mp3", "02. Two.mp3", "03. Three.mp3"];
+        for (file, text) in [(files[1], "Words"), (files[2], "[00:01.00]Words")] {
+            let lyrics = Lyrics::parse(text);
+            let tags = TagChanges {
+                lyrics,
+                ..Default::default()
+            };
+            write_tag_changes(&dir.0.join("Folder").join(file), &tags).unwrap();
+        }
+        let queries = check(&dir, &RepairDecisions::default())
+            .report
+            .lyrics_queries;
+        let searched: Vec<_> = queries
+            .iter()
+            .map(|q| (q.file.as_str(), q.title.as_str()))
+            .collect();
+        assert_eq!(searched, [(files[0], "One"), (files[1], "Two")]);
+
+        for (state, expected) in [
+            (LyricsState::Plain, [true, false, false]),
+            (LyricsState::Timed, [true, true, false]),
+        ] {
+            let found = |file: &str| LyricsRef {
+                id: String::new(),
+                path: PathBuf::from(file),
+                state,
+            };
+            let mut decisions = RepairDecisions {
+                online_lyrics: files.map(|f| (f.to_owned(), found(f))).into(),
+                ..Default::default()
+            };
+            let repair = check(&dir, &decisions);
+            let gets_lyrics = |r: &FolderRepair| -> Vec<bool> {
+                r.tracks.iter().map(|t| t.lyrics.is_some()).collect()
+            };
+            assert_eq!(gets_lyrics(&repair), expected);
+            let fix = repair.report.fixes.last().unwrap();
+            assert_eq!((fix.kind, fix.needs_choice), (FixKind::Lyrics, false));
+            decisions.skipped = vec![FixKind::Lyrics];
+            assert_eq!(gets_lyrics(&check(&dir, &decisions)), [false; 3]);
+        }
     }
 
     #[test]

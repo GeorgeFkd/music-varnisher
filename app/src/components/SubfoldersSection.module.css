@@ -335,3 +335,9 @@
   font-size: 0.85rem;
   font-weight: 600;
 }
+
+.lyrics {
+  color: #52525b;
+  font-size: 0.85rem;
+  white-space: nowrap;
+}

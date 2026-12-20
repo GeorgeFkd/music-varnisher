@@ -2,10 +2,16 @@ use std::{path::Path, sync::Arc};
 
 use id3::{
     Tag, TagLike, Version,
-    frame::{Comment, Picture, PictureType},
+    frame::{
+        Comment, Lyrics as LyricsFrame, Picture, PictureType, SynchronisedLyrics,
+        SynchronisedLyricsType, TimestampFormat,
+    },
 };
 
-use crate::backend::cover::{Cover, CoverInfo, describe_cover};
+use crate::backend::{
+    cover::{Cover, CoverInfo, describe_cover},
+    lyrics::{Lyrics, LyricsState},
+};
 
 pub type ErrorType = Box<dyn std::error::Error>;
 pub type TrackNumber = u16;
@@ -46,6 +52,39 @@ fn set_cover(tag: &mut Tag, cover: &Cover) {
     });
 }
 
+/// Many programs put timed lyrics into the tag for plain ones, with the times as text.
+fn find_lyrics_state(tag: &Tag) -> LyricsState {
+    if tag.synchronised_lyrics().any(|l| !l.content.is_empty()) {
+        return LyricsState::Timed;
+    }
+    tag.lyrics()
+        .filter_map(|l| Lyrics::parse(&l.text))
+        .map(|l| l.state())
+        .max()
+        .unwrap_or_default()
+}
+
+/// Timed lyrics are written to both tags, as few players read the one that is meant for them.
+fn set_lyrics(tag: &mut Tag, lyrics: &Lyrics) {
+    const UNKNOWN_LANGUAGE: &str = "XXX";
+    tag.remove_all_lyrics();
+    tag.remove_all_synchronised_lyrics();
+    tag.add_frame(LyricsFrame {
+        lang: UNKNOWN_LANGUAGE.to_owned(),
+        description: String::new(),
+        text: lyrics.text.clone(),
+    });
+    if !lyrics.lines.is_empty() {
+        tag.add_frame(SynchronisedLyrics {
+            lang: UNKNOWN_LANGUAGE.to_owned(),
+            timestamp_format: TimestampFormat::Ms,
+            content_type: SynchronisedLyricsType::Lyrics,
+            description: String::new(),
+            content: lyrics.lines.clone(),
+        });
+    }
+}
+
 /// `None` if the track has no cover.
 pub fn read_cover_data(file: &Path) -> Result<Option<Vec<u8>>, ErrorType> {
     let tag = Tag::read_from_path(file)?;
@@ -58,6 +97,7 @@ pub struct TrackTags {
     pub title: Option<String>,
     pub number: Option<TrackNumber>,
     pub cover: Option<CoverInfo>,
+    pub lyrics: LyricsState,
 }
 
 /// Reads the file only once. No tag at all is fine, an error means that it is broken.
@@ -73,6 +113,7 @@ pub fn read_track_tags(file: &Path) -> Result<TrackTags, ErrorType> {
         title: tag.title().map(str::to_owned),
         number: tag.track().and_then(|n| TrackNumber::try_from(n).ok()),
         cover: find_cover(&tag).map(|p| describe_cover(&p.data)),
+        lyrics: find_lyrics_state(&tag),
     })
 }
 
@@ -85,6 +126,8 @@ pub struct TagChanges {
     pub number: Option<TrackNumber>,
     /// Shared by all the tracks that get it
     pub cover: Option<Arc<Cover>>,
+    /// Replaces all the lyrics of the file
+    pub lyrics: Option<Lyrics>,
 }
 
 impl TagChanges {
@@ -110,6 +153,9 @@ pub fn write_tag_changes(file: &Path, changes: &TagChanges) -> Result<(), ErrorT
     }
     if let Some(cover) = &changes.cover {
         set_cover(&mut tag, cover);
+    }
+    if let Some(lyrics) = &changes.lyrics {
+        set_lyrics(&mut tag, lyrics);
     }
     write_tag(&tag, file)
 }
@@ -207,6 +253,42 @@ pub fn set_title_to(file: &Path, title: &str) -> Result<String, ErrorType> {
 mod tests {
     use super::*;
     use crate::backend::cover::{test_image, to_cover};
+
+    #[test]
+    fn lyrics_are_written_to_both_tags() {
+        let name = format!("varnisher-lyrics-tag-{}.mp3", std::process::id());
+        let file = std::env::temp_dir().join(name);
+        std::fs::write(&file, b"audio").unwrap();
+        set_title_to(&file, "Song").unwrap();
+        assert_eq!(read_track_tags(&file).unwrap().lyrics, LyricsState::None);
+
+        let timed = "[00:01.00]Γειά σου\n[00:02.50]こんにちは ♪";
+        for (text, state) in [
+            ("Γειά\nこ", LyricsState::Plain),
+            (timed, LyricsState::Timed),
+        ] {
+            let changes = TagChanges {
+                lyrics: Lyrics::parse(text),
+                ..Default::default()
+            };
+            write_tag_changes(&file, &changes).unwrap();
+            assert_eq!(read_track_tags(&file).unwrap().lyrics, state);
+            let tag = Tag::read_from_path(&file).unwrap();
+            let plain: Vec<_> = tag.lyrics().map(|l| l.text.as_str()).collect();
+            assert_eq!((plain, tag.title()), (vec![text], Some("Song")));
+            let lines = tag.synchronised_lyrics().flat_map(|l| l.content.clone());
+            let expected = changes.lyrics.unwrap().lines;
+            assert_eq!(lines.collect::<Vec<_>>(), expected);
+        }
+        assert!(std::fs::read(&file).unwrap().ends_with(b"audio"));
+
+        // Only as text, like other programs do it
+        let mut tag = Tag::read_from_path(&file).unwrap();
+        tag.remove_all_synchronised_lyrics();
+        write_tag(&tag, &file).unwrap();
+        assert_eq!(read_track_tags(&file).unwrap().lyrics, LyricsState::Timed);
+        std::fs::remove_file(&file).unwrap();
+    }
 
     #[test]
     fn only_the_front_cover_is_replaced() {

@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  LyricsLookup,
+  LyricsQuery,
   CoverLookup,
   CoverOption,
   CoverRef,
@@ -174,4 +176,15 @@ export function loadCover(
 
 export function inspectImage(path: string): Promise<CoverOption> {
   return invoke<CoverOption>("inspect_image", { path });
+}
+
+export function lookUpLyrics(
+  parentFolder: string,
+  folder: string,
+  tracks: LyricsQuery[],
+  cacheFile: string
+): Promise<LyricsLookup> {
+  return invoke<LyricsLookup>("look_up_lyrics", {
+    req: { parentFolder, folder, tracks, cacheFile },
+  });
 }

@@ -18,6 +18,7 @@ const FIX_LABELS: Record<Fix["kind"], string> = {
   titles: "Titles",
   fileNames: "File names",
   numbers: "Track numbers",
+  lyrics: "Lyrics",
 };
 
 const SOURCE_LABELS: Record<NumberSource, string> = {
@@ -79,6 +80,12 @@ export function RepairFolder({ folder, repair }: RepairFolderProps) {
             {report.unreadable.join(", ")}
           </p>
         )}
+
+        <LookupNote
+          className={styles.note}
+          kind="lyrics"
+          state={lookupState(repair.lookups.states, "lyrics", name)}
+        />
 
         {report.fixes.map((fix) => (
           <FixRow key={fix.kind} folder={name} fix={fix} repair={repair} />

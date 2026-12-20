@@ -21,10 +21,14 @@
   overflow-wrap: anywhere;
 }
 
+/* A playlist can have a cover for every track */
 .options {
   display: flex;
   flex-wrap: wrap;
   gap: 0.6rem;
+  max-height: 25rem;
+  padding: 2px;
+  overflow-y: auto;
 }
 
 .option {
@@ -79,6 +83,11 @@
 
 .size {
   color: #71717a;
+  font-size: 0.78rem;
+}
+
+.hint {
+  opacity: 0.8;
   font-size: 0.78rem;
 }
 

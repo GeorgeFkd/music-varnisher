@@ -1,0 +1,90 @@
+.dialog {
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  padding: 0;
+  border: none;
+  border-radius: 10px;
+  background-color: #ffffff;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.3);
+  color: #18181b;
+}
+
+.dialog::backdrop {
+  background-color: rgba(0, 0, 0, 0.7);
+}
+
+.content {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  padding: 0.9rem;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  /* The name must not make it wider than the image */
+  width: 0;
+  min-width: 100%;
+}
+
+.title {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.size {
+  margin-right: auto;
+  color: #71717a;
+  font-size: 0.85rem;
+}
+
+.btn {
+  flex-shrink: 0;
+  min-width: 2.2rem;
+  padding: 0.35rem 0.7rem;
+  border: 1.5px solid #27272a;
+  border-radius: 6px;
+  background-color: #ffffff;
+  color: #18181b;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* The size is known before the image is loaded, and zooming only makes the image bigger */
+.area {
+  --fit: min(90vw, calc((100vh - 8rem) * var(--ratio)));
+
+  width: max(var(--fit), min(22rem, 90vw));
+  height: calc(var(--fit) / var(--ratio));
+  overflow: auto;
+  background-color: #f4f4f5;
+  scrollbar-width: thin;
+}
+
+.image,
+.zoomedImage {
+  display: block;
+  width: calc(var(--fit) * var(--zoom));
+  max-width: none;
+  margin: 0 auto;
+  cursor: zoom-in;
+}
+
+.zoomedImage {
+  cursor: zoom-out;
+}
+
+.failed {
+  padding: 1rem;
+}

@@ -1,9 +1,10 @@
 use music_varnisher::actions::cover_art::{CoverChoice, CoverOption, CoverReport};
-use music_varnisher::actions::library_repair::{FolderReport, RepairDecisions};
+use music_varnisher::actions::library_repair::{FolderReport, LyricsQuery, RepairDecisions};
 use music_varnisher::actions::name_shortener::default_noise_words;
 use music_varnisher::backend::cover::CoverRef;
+use music_varnisher::backend::lyrics::{LyricsRef, LyricsState};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +99,11 @@ pub struct PlannedTrack {
     #[serde(default)]
     pub needs_review: bool,
     pub review_prompt: Option<String>,
+    /// What the source file has. `None` as well if lyrics are not handled.
+    #[serde(default)]
+    pub lyrics_state: LyricsState,
+    /// Found online
+    pub lyrics: Option<LyricsRef>,
 }
 
 fn default_true() -> bool {
@@ -315,4 +321,24 @@ pub struct LoadCoverRequest {
     pub parent_folder: String,
     pub folder: String,
     pub cover: CoverRef,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricsLookupRequest {
+    pub parent_folder: String,
+    pub folder: String,
+    pub tracks: Vec<LyricsQuery>,
+    /// Lyrics are kept in a folder next to it
+    pub cache_file: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricsLookup {
+    /// By file name
+    pub found: BTreeMap<String, LyricsRef>,
+    /// How many were found, or why it stopped
+    pub message: String,
+    pub service_failed: bool,
 }

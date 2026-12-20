@@ -26,6 +26,7 @@ pub fn run() {
             commands::execute_plan,
             lookup::look_up_album,
             lookup::look_up_cover,
+            lookup::look_up_lyrics,
             covers::load_cover,
             covers::inspect_image,
             repair::check_library,

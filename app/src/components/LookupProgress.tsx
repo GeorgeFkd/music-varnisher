@@ -1,5 +1,11 @@
-import type { AlbumLookups } from "../hooks/useAlbumLookups";
+import type { AlbumLookups, LookupKind } from "../hooks/useAlbumLookups";
 import styles from "./LookupProgress.module.css";
+
+const PLURALS: Record<LookupKind, string> = {
+  album: "albums",
+  cover: "covers",
+  lyrics: "lyrics",
+};
 
 export interface LookupProgressProps {
   lookups: AlbumLookups;
@@ -13,7 +19,7 @@ export function LookupProgress({ lookups }: LookupProgressProps) {
         <div className={styles.row} role="status">
           <progress value={progress.done} max={progress.total} />
           <span className={styles.text}>
-            Looking up {progress.kind}s online, {progress.done + 1} of{" "}
+            Looking up {PLURALS[progress.kind]} online, {progress.done + 1} of{" "}
             {progress.total}:{" "}
             {progress.folder}
           </span>

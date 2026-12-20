@@ -87,7 +87,8 @@ pub fn option_from_image(path: &Path) -> Result<CoverOption, String> {
 }
 
 /// `tracks` are the file names with their current covers. `online` is one that was downloaded,
-/// which is only used if there is no other one. The first option is chosen by default.
+/// which is only used if there is no other one. The first option is chosen by default, except
+/// for the cover of a single song of a playlist.
 pub fn check_covers(
     dir: &Path,
     tracks: &[(&str, Option<&CoverInfo>)],
@@ -140,8 +141,11 @@ pub fn check_covers(
         (0, 1) => (CoverState::Incomplete, from_folder),
         (0, _) => (CoverState::Different, from_folder),
         (1, _) => (CoverState::Incomplete, from_tracks.collect()),
-        // The covers of single songs are no choice for all of them
-        _ if is_playlist || all_different => (CoverState::Playlist, from_folder),
+        // An image of the whole folder fits better than the ones of single songs
+        _ if is_playlist || all_different => (
+            CoverState::Playlist,
+            from_folder.into_iter().chain(from_tracks).collect(),
+        ),
         _ => (
             CoverState::Different,
             from_tracks.chain(from_folder).collect(),
@@ -154,16 +158,23 @@ pub fn check_covers(
             Ok(loaded) => {
                 if !report.options.iter().any(|o| o.id == cover.id) {
                     let info = describe_cover(&loaded.data);
-                    report
-                        .options
-                        .extend(to_option(&info, cover.source.clone(), 0));
+                    // First, as there can be a lot of others
+                    let picked = to_option(&info, cover.source.clone(), 0);
+                    report.options.splice(0..0, picked);
                 }
                 report.chosen = Some(cover.clone());
             }
             Err(e) => report.problem = Some(e),
         },
         // The one that most tracks have, if they have any
-        None => report.chosen = report.options.first().map(CoverOption::to_ref),
+        None => {
+            let is_arbitrary = |o: &&CoverOption| {
+                report.state == CoverState::Playlist
+                    && matches!(o.source, CoverSource::Track { .. })
+            };
+            let first = report.options.first().filter(|o| !is_arbitrary(o));
+            report.chosen = first.map(CoverOption::to_ref);
+        }
     }
     let is_open = match report.state {
         CoverState::Different | CoverState::Playlist => true,
@@ -274,23 +285,26 @@ mod tests {
         let playlist = dir.check(&[1, 2, 3], None);
         assert_eq!(playlist.state, CoverState::Playlist);
         assert_eq!(chosen(&playlist), Some(id(8)));
+        assert_eq!(ids(&playlist)[..2], [id(8), id(9)]);
     }
 
     #[test]
-    fn own_image_is_asked_for_if_every_track_has_its_own() {
+    fn nothing_is_chosen_if_every_track_has_its_own() {
         let dir = TempDir::new("playlist", &[("me.png", 7)]);
         let report = dir.check(&[1, 2, 3, 0], None);
         assert_eq!(report.state, CoverState::Playlist);
-        assert!(report.options.is_empty() && report.needs_choice);
+        assert_eq!(ids(&report), [id(1), id(2), id(3)]);
+        assert!(report.chosen.is_none() && report.needs_choice);
         assert_eq!(dir.check(&[1, 2], None).state, CoverState::Different);
         let marked = dir.check_as(&[1, 2, 2], None, true, None);
         assert_eq!(marked.state, CoverState::Playlist);
+        assert!(marked.chosen.is_none() && marked.needs_choice);
 
         let path = dir.0.join("me.png");
         let own = CoverChoice::Use(option_from_image(&path).unwrap().to_ref());
         let report = dir.check(&[1, 2, 3], Some(&own));
         assert_eq!((chosen(&report), report.needs_choice), (Some(id(7)), false));
-        assert_eq!(ids(&report), [id(7)]);
+        assert_eq!(ids(&report), [id(7), id(1), id(2), id(3)]);
 
         // Replaced by another image since it was picked
         fs::write(&path, test_image(8)).unwrap();

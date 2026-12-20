@@ -7,6 +7,7 @@ use music_varnisher::backend::cover::{Cover, load_cover};
 use music_varnisher::backend::id3_wrapper::{
     TagChanges, TrackNumber, get_title_from, read_track_tags, write_tag_changes,
 };
+use music_varnisher::backend::lyrics::{LyricsState, load_lyrics};
 use music_varnisher::backend::scanner::{FolderScan, scan};
 use music_varnisher::backend::video_list::{OfficialVideo, update_video_list};
 use music_varnisher::ids::*;
@@ -249,6 +250,22 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
         HashMap::new()
     };
 
+    let lyrics_states: HashMap<String, LyricsState> =
+        if plugin_enabled(&req.global.plugins, "lyrics_lookup") {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let tags = read_track_tags(&entry.path()).ok()?;
+                    Some((
+                        entry.file_name().to_string_lossy().into_owned(),
+                        tags.lyrics,
+                    ))
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
+
     let tracks = if sort_enabled {
         TrackSorter::plan(&entries)
             .into_iter()
@@ -280,6 +297,7 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
                     }
                 });
 
+                let lyrics_state = lyrics_states.get(&source_file).copied().unwrap_or_default();
                 let target_name = shortened.get(&source_file).unwrap_or(&source_file).clone();
                 let formatted_track_path = format!(
                     "{}/{}",
@@ -297,6 +315,8 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
                     included,
                     needs_review: missing_metadata,
                     review_prompt: None,
+                    lyrics_state,
+                    lyrics: None,
                 }
             })
             .collect()
@@ -379,6 +399,7 @@ pub fn execute_plan_impl(
     let library_root = resolve_path(library).map_err(|e| e.to_string())?;
     let write_album_tags = plugin_enabled(&req.global.plugins, "album_tagging");
     let write_covers = plugin_enabled(&req.global.plugins, "cover_art");
+    let write_lyrics = plugin_enabled(&req.global.plugins, "lyrics_lookup");
 
     // Pass 1: validate everything. Nothing is written until all of it passes.
     let mut jobs: Vec<CopyJob> = Vec::new();
@@ -427,6 +448,17 @@ pub fn execute_plan_impl(
             let track_number = TrackNumber::try_from(track.track_number)
                 .map_err(|_| format!("Track number out of range: {}", track.track_number))?;
 
+            let new_lyrics = track
+                .lyrics
+                .as_ref()
+                .filter(|l| write_lyrics && l.improves(track.lyrics_state));
+            let lyrics = match new_lyrics {
+                Some(found) => Some(load_lyrics(found).map_err(|e| {
+                    format!("The lyrics for {:?} can't be used: {e}", track.source_file)
+                })?),
+                None => None,
+            };
+
             // Rebuilt from the current plan values, since UI edits don't
             // update the stored target_relative_path.
             let target = album_dir.join(numbered_name(
@@ -464,6 +496,7 @@ pub fn execute_plan_impl(
                     number: Some(track_number),
                     title: Some(track.title.clone()),
                     cover: cover.clone(),
+                    lyrics,
                 },
             });
         }
@@ -773,6 +806,74 @@ mod tests {
             assert!(fs::read(&copy).unwrap().ends_with(b"audio"));
         }
         assert_eq!(read_cover_data(&dir.join("A.mp3")).unwrap(), None);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn importing_writes_better_lyrics() {
+        use music_varnisher::backend::lyrics::{Lyrics, describe_lyrics_file};
+        let root =
+            std::env::temp_dir().join(format!("varnisher-import-lrc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("library/Folder");
+        fs::create_dir_all(&dir).unwrap();
+        for (name, lyrics) in [("A.mp3", "Old"), ("B.mp3", "[00:01.00]Old")] {
+            fs::write(dir.join(name), b"audio").unwrap();
+            let tags = TagChanges {
+                artist: Some("Band".to_owned()),
+                album: Some("Album".to_owned()),
+                lyrics: Lyrics::parse(lyrics),
+                ..Default::default()
+            };
+            write_tag_changes(&dir.join(name), &tags).unwrap();
+        }
+        let plugins =
+            ["album_tagging", "track_sorting", "lyrics_lookup"].map(|name| PluginConfig {
+                name: name.to_owned(),
+                enabled: true,
+                options: vec![],
+            });
+        let global = GlobalSettings {
+            destination_folder: root.join("out").to_string_lossy().into_owned(),
+            plugins: plugins.to_vec(),
+            noise_words: vec![],
+        };
+        let mut plan = calculate_plan_impl(CalculatePlanRequest {
+            source_folder: root.join("library"),
+            global: global.clone(),
+            overrides: HashMap::new(),
+            existing_plan: None,
+        })
+        .unwrap();
+        let found = root.join("found.lrc");
+        fs::write(&found, "[00:02.00]New").unwrap();
+        let sub = plan.subfolders.values_mut().next().unwrap();
+        assert!(!sub.needs_review);
+        for track in &mut sub.tracks {
+            track.lyrics = Some(describe_lyrics_file(&found).unwrap());
+        }
+        let execute = || {
+            let req = ExecutePlanRequest {
+                source_folder: plan.source_folder.clone(),
+                global: global.clone(),
+                overrides: HashMap::new(),
+                plan: plan.clone(),
+                official_videos_file: String::new(),
+            };
+            execute_plan_impl(req, |_| {})
+        };
+        fs::write(&found, "[00:02.00]Changed").unwrap();
+        assert!(execute().is_err());
+        assert!(!root.join("out").exists());
+
+        fs::write(&found, "[00:02.00]New").unwrap();
+        execute().unwrap();
+        for track in &plan.subfolders.values().next().unwrap().tracks {
+            let copy = fs::read(root.join("out").join(&track.target_relative_path)).unwrap();
+            let has = |text: &[u8]| copy.windows(text.len()).any(|w| w == text);
+            let was_plain = track.source_file == "A.mp3";
+            assert_eq!((has(b"New"), has(b"Old")), (was_plain, !was_plain));
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 
