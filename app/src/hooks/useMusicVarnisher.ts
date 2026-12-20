@@ -10,18 +10,14 @@ import {
   saveConfig,
   type FolderScan,
 } from "../api/musicVarnisher.ts";
+import { useAlbumLookups } from "./useAlbumLookups.ts";
 import type {
+  ExecuteProgress,
   FolderOverride,
   GlobalSettings,
   Plan,
   PlannedTrack,
 } from "../types/musicVarnisher.ts";
-
-export interface ExecuteProgress {
-  current: number;
-  total: number;
-  message: string;
-}
 
 const INITIAL_GLOBAL: GlobalSettings = {
   destinationFolder: "~/Music/Organized",
@@ -44,6 +40,23 @@ function withDefaults(saved: GlobalSettings): GlobalSettings {
     plugins: INITIAL_GLOBAL.plugins.map(
       (plugin) => saved.plugins.find((p) => p.name === plugin.name) ?? plugin
     ),
+  };
+}
+
+/** Fills in an album that was found online, unless there is one by now. */
+function withFoundAlbum(
+  plan: Plan | null,
+  folderId: string,
+  album: string
+): Plan | null {
+  const sub = plan?.subfolders[folderId];
+  if (!plan || !sub || sub.album.trim()) return plan;
+  return {
+    ...plan,
+    subfolders: {
+      ...plan.subfolders,
+      [folderId]: { ...sub, album, needsReview: !sub.artist.trim() },
+    },
   };
 }
 
@@ -78,6 +91,16 @@ export function useMusicVarnisher() {
     Record<string, { before: PlannedTrack; after: PlannedTrack }[]>
   >({});
   const [baseline, setBaseline] = useState<Plan | null>(null);
+
+  const [repairLibraryFolder, setRepairLibraryFolder] = useState<string>("");
+  const [repairDestinationFolder, setRepairDestinationFolder] =
+    useState<string>("");
+
+  const [repairInPlace, setRepairInPlace] = useState<boolean>(false);
+  const [repairUniformNames, setRepairUniformNames] = useState<boolean>(false);
+  const [albumCacheFile, setAlbumCacheFile] = useState<string>("");
+  const [officialVideosFile, setOfficialVideosFile] = useState<string>("");
+  const lookups = useAlbumLookups(albumCacheFile);
 
   const [configPath, setConfigPath] = useState<string | null>(null);
   const [defaultNoiseWords, setDefaultNoiseWords] = useState<string[]>([]);
@@ -121,10 +144,13 @@ export function useMusicVarnisher() {
 
     async function restoreConfig() {
       try {
-        const { path, config, error, defaultNoiseWords } = await loadConfig();
+        const loaded = await loadConfig();
+        const { path, config, error, defaultNoiseWords } = loaded;
         if (cancelled) return;
         setConfigPath(path);
         setDefaultNoiseWords(defaultNoiseWords);
+        setAlbumCacheFile(loaded.albumCacheFile);
+        setOfficialVideosFile(loaded.officialVideosFile);
         setGlobal((prev) => ({ ...prev, noiseWords: defaultNoiseWords }));
         if (error) {
           setErrorMessage(
@@ -135,6 +161,10 @@ export function useMusicVarnisher() {
         if (config) {
           setGlobal(withDefaults(config.global));
           setSourceFolder(config.sourceFolder);
+          setRepairLibraryFolder(config.repairLibraryFolder);
+          setRepairDestinationFolder(config.repairDestinationFolder);
+          setRepairUniformNames(config.repairUniformNames);
+          setRepairInPlace(config.repairInPlace);
         }
         setCanSaveConfig(true);
         if (config?.sourceFolder) {
@@ -153,10 +183,27 @@ export function useMusicVarnisher() {
 
   useEffect(() => {
     if (!canSaveConfig) return;
-    saveConfig({ sourceFolder, global }).catch((err) =>
-      setErrorMessage(String(err))
-    );
-  }, [canSaveConfig, sourceFolder, global]);
+    saveConfig({
+      sourceFolder,
+      repairLibraryFolder,
+      repairDestinationFolder,
+      repairUniformNames,
+      repairInPlace,
+      albumCacheFile,
+      officialVideosFile,
+      global,
+    }).catch((err) => setErrorMessage(String(err)));
+  }, [
+    canSaveConfig,
+    sourceFolder,
+    repairLibraryFolder,
+    repairDestinationFolder,
+    repairUniformNames,
+    repairInPlace,
+    albumCacheFile,
+    officialVideosFile,
+    global,
+  ]);
 
   async function pickSourceFolder() {
     setErrorMessage(null);
@@ -168,6 +215,7 @@ export function useMusicVarnisher() {
     };
     console.log("Selected finally is: ", selected)
 
+    lookups.reset();
     setSourceFolder(selected);
     setOverrides({});
     setPlan(null);
@@ -207,6 +255,7 @@ export function useMusicVarnisher() {
     field: "album" | "artist",
     value: string
   ) {
+    if (field === "album") lookups.skip(folderId);
     setOverrides((prev) => {
       const current = prev[folderId] ?? createDefaultOverride();
       return {
@@ -294,6 +343,7 @@ export function useMusicVarnisher() {
     }
 
     setErrorMessage(null);
+    lookups.reset();
     setIsBusy(true);
     try {
       const nextPlan = await calculatePlan(sourceFolder, global, overrides, plan);
@@ -309,6 +359,19 @@ export function useMusicVarnisher() {
       setStatusMessage(
         "Plan calculated. Review or edit fields inline before clicking Execute."
       );
+      // Not awaited, so the plan can be reviewed in the meantime
+      void lookups.start(
+        sourceFolder,
+        Object.values(nextPlan.subfolders)
+          .filter((s) => s.needsLookup)
+          .map((s) => ({ id: s.id, folder: s.name }))
+          .sort((a, b) => a.folder.localeCompare(b.folder)),
+        (id, album) => {
+          setPlan((prev) => withFoundAlbum(prev, id, album));
+          // Also there, as it isn't an edit of the user
+          setBaseline((prev) => withFoundAlbum(prev, id, album));
+        }
+      );
     } catch (err) {
       setErrorMessage(String(err));
       setStatusMessage("Failed to calculate plan.");
@@ -323,7 +386,13 @@ export function useMusicVarnisher() {
     setErrorMessage(null);
     setIsBusy(true);
     try {
-      const result = await executePlan(sourceFolder, global, overrides, plan);
+      const result = await executePlan(
+        sourceFolder,
+        global,
+        overrides,
+        plan,
+        officialVideosFile
+      );
       setStatusMessage(result);
     } catch (err) {
       setErrorMessage(String(err));
@@ -424,6 +493,17 @@ export function useMusicVarnisher() {
     baseline,
     executeProgress,
     configPath,
+    albumCacheFile,
+    officialVideosFile,
+    lookups,
+    repairLibraryFolder,
+    repairDestinationFolder,
+    setRepairLibraryFolder,
+    setRepairDestinationFolder,
+    repairUniformNames,
+    setRepairUniformNames,
+    repairInPlace,
+    setRepairInPlace,
     defaultNoiseWords,
     pickSourceFolder,
     pickDestinationFolder,

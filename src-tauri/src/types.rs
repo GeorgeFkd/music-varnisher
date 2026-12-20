@@ -1,3 +1,4 @@
+use music_varnisher::actions::library_repair::{FolderReport, RepairDecisions};
 use music_varnisher::actions::name_shortener::default_noise_words;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -28,6 +29,23 @@ pub struct GlobalSettings {
 pub struct AppConfig {
     #[serde(default)]
     pub source_folder: String,
+    /// The two folders of the repair page
+    #[serde(default)]
+    pub repair_library_folder: String,
+    #[serde(default)]
+    pub repair_destination_folder: String,
+    /// Use the "T001-" form for all file names of the repaired copy
+    #[serde(default)]
+    pub repair_uniform_names: bool,
+    /// Change the library itself instead of a copy
+    #[serde(default)]
+    pub repair_in_place: bool,
+    /// Remembers online lookups. Empty for the default location.
+    #[serde(default)]
+    pub album_cache_file: String,
+    /// Remembers which tracks were official videos. Empty for the default location.
+    #[serde(default)]
+    pub official_videos_file: String,
     pub global: GlobalSettings,
 }
 
@@ -39,6 +57,8 @@ pub struct LoadedConfig {
     pub config: Option<AppConfig>,
     pub error: Option<String>,
     pub default_noise_words: Vec<String>,
+    pub album_cache_file: String,
+    pub official_videos_file: String,
 }
 
 /// User-owned overrides and pinned values per subfolder hash ID.
@@ -115,6 +135,9 @@ pub struct PlannedSubfolder {
     /// Kept apart from `warnings`, as the names can be picked in the UI
     #[serde(default)]
     pub conflicts: Vec<TagConflict>,
+    /// No album tag in any file, so the UI should look the album up online
+    #[serde(default)]
+    pub needs_lookup: bool,
 }
 
 /// Calculated, UI-editable execution plan produced by `calculate_plan`
@@ -151,6 +174,8 @@ pub struct ExecutePlanRequest {
     #[serde(default)]
     pub overrides: HashMap<String, FolderOverride>,
     pub plan: Plan,
+    /// Where tracks are remembered that were official videos
+    pub official_videos_file: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -159,4 +184,104 @@ pub struct ExecuteProgress {
     pub current: usize,
     pub total: usize,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckLibraryRequest {
+    pub library_folder: String,
+    pub noise_words: Vec<String>,
+    /// Use the "T001-" form for all file names
+    pub uniform_names: bool,
+    /// What was decided so far, by folder name. Empty for a new check.
+    pub decisions: HashMap<String, RepairDecisions>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckFolderRequest {
+    pub library_folder: String,
+    pub folder: String,
+    pub noise_words: Vec<String>,
+    /// Use the "T001-" form for all file names
+    pub uniform_names: bool,
+    pub decisions: RepairDecisions,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckedFolder {
+    pub name: String,
+    pub report: FolderReport,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryCheck {
+    /// Name of the folder that the repaired copy will be in
+    pub copy_name: String,
+    pub total_bytes: u64,
+    /// Only the folders with tracks
+    pub folders: Vec<CheckedFolder>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepairRequest {
+    pub library_folder: String,
+    /// Not used for repairing in place
+    pub destination_folder: String,
+    pub noise_words: Vec<String>,
+    /// Use the "T001-" form for all file names
+    pub uniform_names: bool,
+    /// By folder name. Folders that are not in here stay as they are.
+    pub decisions: HashMap<String, RepairDecisions>,
+    /// Where tracks are remembered that were official videos
+    pub official_videos_file: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepairResult {
+    pub path: String,
+    pub repaired_folders: usize,
+    /// Folders where at least one problem is still there
+    pub unrepaired_folders: Vec<String>,
+    pub copied_files: usize,
+    /// How many tracks were added to the list of official videos
+    pub official_videos: usize,
+    pub skipped_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InPlaceResult {
+    pub path: String,
+    pub repaired_folders: usize,
+    /// Folders where at least one problem is still there
+    pub unrepaired_folders: Vec<String>,
+    pub changed_files: usize,
+    /// How many tracks were added to the list of official videos
+    pub official_videos: usize,
+    /// Set if it stopped before everything was done
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumLookupRequest {
+    pub parent_folder: String,
+    pub folder: String,
+    pub cache_file: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlbumLookup {
+    pub album: Option<String>,
+    /// Why no album was found
+    pub message: Option<String>,
+    /// The service can't be reached, so trying other albums is pointless for now
+    pub service_failed: bool,
+    pub cache_problem: Option<String>,
 }

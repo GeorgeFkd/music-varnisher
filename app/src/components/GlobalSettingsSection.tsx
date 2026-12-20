@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { GlobalSettings } from "../types/musicVarnisher.ts";
+import { CopyablePath } from "./CopyablePath";
 import { InfoButton } from "./InfoButton";
 import { Modal } from "./Modal";
 import styles from "./GlobalSettingsSection.module.css";
@@ -7,6 +8,8 @@ import styles from "./GlobalSettingsSection.module.css";
 export interface GlobalSettingsSectionProps {
   global: GlobalSettings;
   configPath: string | null;
+  albumCacheFile: string;
+  officialVideosFile: string;
   highlightDestination?: boolean;
   globalPrompt?: string | null;
   onTogglePlugin: (pluginName: string) => void;
@@ -16,6 +19,8 @@ export interface GlobalSettingsSectionProps {
 export function GlobalSettingsSection({
   global,
   configPath,
+  albumCacheFile,
+  officialVideosFile,
   highlightDestination = false,
   globalPrompt = null,
   onTogglePlugin,
@@ -45,10 +50,25 @@ export function GlobalSettingsSection({
         onClose={() => setIsConfigInfoOpen(false)}
       >
         <p>
-          The global settings, the music folder and the destination folder are
+          The global settings, the noise words and the folders you selected are
           remembered in this file:
         </p>
-        <p className={styles.configPath}>{configPath ?? "Not available"}</p>
+        <CopyablePath path={configPath} name="settings file" />
+        <p className={styles.modalNote}>
+          Albums that were looked up online are remembered here. The location can
+          be changed in the file above (<em>albumCacheFile</em>), and the cache can
+          be deleted at any time:
+        </p>
+        <CopyablePath path={albumCacheFile} name="album cache" />
+        <p className={styles.modalNote}>
+          Tracks that were official videos before their names were cleaned are
+          listed here, in case you want to replace them with the audio version (
+          <em>officialVideosFile</em>):
+        </p>
+        <CopyablePath
+          path={officialVideosFile}
+          name="list of official videos"
+        />
       </Modal>
 
       {globalPrompt && (
@@ -82,8 +102,8 @@ export function GlobalSettingsSection({
                 <span>Look up missing albums online</span>
               </label>
               <span className={styles.helperNote}>
-                (sends track titles and artists to MusicBrainz, takes several
-                seconds per folder)
+                (sends track titles and artists to MusicBrainz, in the
+                background, a few seconds per album)
               </span>
             </div>
 

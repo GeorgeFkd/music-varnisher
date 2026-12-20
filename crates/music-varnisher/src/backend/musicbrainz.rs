@@ -1,7 +1,7 @@
 use reqwest::{StatusCode, blocking::Client, header::RETRY_AFTER};
 use serde::Deserialize;
 use std::{
-    sync::Mutex,
+    sync::{LazyLock, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -26,6 +26,15 @@ const MAX_RETRY_DELAY: Duration = Duration::from_secs(10);
 /// When the last request finished. Held during a request, so requests stay
 /// spaced apart even if made from several threads.
 static LAST_REQUEST: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Shared, so the connection stays open between the searches.
+static CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(|| {
+    Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(TIMEOUT)
+        .build()
+        .map_err(|e| e.to_string())
+});
 
 pub struct MusicBrainz;
 
@@ -122,10 +131,7 @@ fn escape(s: &str) -> String {
 }
 
 fn search(query: &str) -> Result<SearchResponse, ErrorType> {
-    let client = Client::builder()
-        .user_agent(USER_AGENT)
-        .timeout(TIMEOUT)
-        .build()?;
+    let client = CLIENT.as_ref().map_err(|e| e.clone())?;
     let mut last_request = LAST_REQUEST.lock().unwrap_or_else(|e| e.into_inner());
 
     let mut attempt = 1;

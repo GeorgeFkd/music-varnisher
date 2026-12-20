@@ -1,0 +1,41 @@
+.row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 0.5rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: 6px;
+  background-color: #f4f4f5;
+}
+
+.path {
+  flex: 1;
+  min-width: 0;
+  color: #18181b;
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* Wide enough for every label, so the path doesn't wrap differently after a click */
+.copyBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-width: 6.6rem;
+  padding: 0.3rem 0.55rem;
+  border: 1px solid #d4d4d8;
+  border-radius: 6px;
+  background-color: #ffffff;
+  color: #18181b;
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.copyBtn:hover {
+  background-color: #e4e4e7;
+}

@@ -53,9 +53,11 @@
 .modalFooter {
   display: flex;
   justify-content: flex-end;
+  gap: 0.6rem;
 }
 
-.primaryBtn {
+.primaryBtn,
+.secondaryBtn {
   padding: 0.55rem 1.05rem;
   font-size: 0.92rem;
   font-weight: 600;
@@ -64,4 +66,9 @@
   background-color: #18181b;
   color: #ffffff;
   cursor: pointer;
+}
+
+.secondaryBtn {
+  background-color: #ffffff;
+  color: #18181b;
 }

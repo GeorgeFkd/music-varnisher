@@ -1,4 +1,6 @@
 import { ErrorMessage } from "./ErrorMessage";
+import { LookupProgress } from "./LookupProgress";
+import type { AlbumLookups } from "../hooks/useAlbumLookups";
 import styles from "./ActionFooter.module.css";
 
 interface ActionFooterProps {
@@ -6,6 +8,7 @@ interface ActionFooterProps {
   errorMessage: string | null;
   isBusy: boolean;
   hasPlan: boolean;
+  lookups: AlbumLookups;
   onCalculateChanges: () => void;
   onExecutePlan: () => void;
 }
@@ -15,11 +18,19 @@ export function ActionFooter({
   errorMessage,
   isBusy,
   hasPlan,
+  lookups,
   onCalculateChanges,
   onExecutePlan,
 }: ActionFooterProps) {
+  // Albums that are about to be found would end up in "Unknown Album"
+  const isLookingUp = lookups.progress !== null;
+  const executeHint = isLookingUp
+    ? "Wait for the online lookup or cancel it first"
+    : "Calculate changes first";
+
   return (
     <div className={styles.footer}>
+      <LookupProgress lookups={lookups} />
       <div className={styles.statusBar} aria-live="polite">
         {isBusy ? "Working..." : statusMessage}
       </div>
@@ -39,8 +50,8 @@ export function ActionFooter({
           type="button"
           className={styles.primaryBtn}
           onClick={onExecutePlan}
-          disabled={isBusy || !hasPlan}
-          title={hasPlan ? undefined : "Calculate changes first"}
+          disabled={isBusy || !hasPlan || isLookingUp}
+          title={hasPlan && !isLookingUp ? undefined : executeHint}
         >
           Execute
         </button>

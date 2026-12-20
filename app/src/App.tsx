@@ -1,13 +1,15 @@
 import { useState } from "react";
 import { useMusicVarnisher } from "./hooks/useMusicVarnisher";
 import { LibraryPage } from "./pages/LibraryPage";
+import { RepairPage } from "./pages/RepairPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import styles from "./App.module.css";
 
-type Page = "library" | "settings";
+type Page = "library" | "repair" | "settings";
 
 const PAGES: { id: Page; label: string }[] = [
   { id: "library", label: "Library" },
+  { id: "repair", label: "Repair" },
   { id: "settings", label: "Settings" },
 ];
 
@@ -38,6 +40,9 @@ export function App() {
         {/* Only hidden, so that opened folders stay open when coming back */}
         <div className={styles.pageContent} hidden={page !== "library"}>
           <LibraryPage mv={mv} />
+        </div>
+        <div className={styles.pageContent} hidden={page !== "repair"}>
+          <RepairPage mv={mv} />
         </div>
 
         {page === "settings" && (

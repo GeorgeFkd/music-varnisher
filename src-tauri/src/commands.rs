@@ -2,10 +2,9 @@ use crate::types::{self, CalculatePlanRequest};
 use music_varnisher::actions::album_tagger::{AlbumTagger, ArtistTagger};
 use music_varnisher::actions::name_shortener::{NameShortener, clean_title, remove_artist};
 use music_varnisher::actions::{TrackSorter, numbered_name};
-use music_varnisher::backend::album_lookup::MusicCatalog;
 use music_varnisher::backend::id3_wrapper::{TrackNumber, get_title_from};
-use music_varnisher::backend::musicbrainz::MusicBrainz;
 use music_varnisher::backend::scanner::{FolderScan, scan};
+use music_varnisher::backend::video_list::{OfficialVideo, update_video_list};
 use music_varnisher::ids::*;
 use music_varnisher::paths::*;
 use music_varnisher::{TrackTags, tag_copy};
@@ -103,11 +102,12 @@ fn choose_pinned_album_or_recalculate(
     match pinned_album.or(prev_album) {
         Some(album) => album,
         None if plugin_enabled(plugins, "album_tagging") => {
-            let catalog: Option<&dyn MusicCatalog> =
-                plugin_enabled(plugins, "album_lookup").then_some(&MusicBrainz);
-            let plan = AlbumTagger::plan(entries, catalog);
+            // Looking it up takes long, so the UI does that afterwards and shows its state
+            let plan = AlbumTagger::plan(entries, None);
             if plan.conflicting_names.is_empty() {
-                warnings.extend(plan.warning);
+                if !plugin_enabled(plugins, "album_lookup") {
+                    warnings.extend(plan.warning);
+                }
             } else {
                 conflicts.push(TagConflict {
                     field: ConflictField::Album,
@@ -280,6 +280,13 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
         prev.map(|p| p.tracks.clone()).unwrap_or_default()
     };
 
+    let needs_lookup = album.is_empty()
+        && plugin_enabled(&req.global.plugins, "album_tagging")
+        && plugin_enabled(&req.global.plugins, "album_lookup")
+        && !ovr.is_some_and(|o| o.pinned_album)
+        && !conflicts
+            .iter()
+            .any(|c| matches!(c.field, ConflictField::Album));
     let needs_review = !warnings.is_empty() || !conflicts.is_empty() || missing_metadata;
     let prompt = warnings.first().cloned();
 
@@ -294,6 +301,7 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
         tracks,
         warnings,
         conflicts,
+        needs_lookup,
     })
 }
 
@@ -337,6 +345,7 @@ pub fn execute_plan_impl(
     // Pass 1: validate everything. Nothing is written until all of it passes.
     let mut jobs: Vec<CopyJob> = Vec::new();
     let mut seen_targets: HashSet<PathBuf> = HashSet::new();
+    let mut videos: Vec<OfficialVideo> = Vec::new();
 
     for sub in req.plan.subfolders.values() {
         let destination = req
@@ -388,6 +397,18 @@ pub fn execute_plan_impl(
                 return Err(format!("Two tracks would be written to {target:?}"));
             }
 
+            let video = OfficialVideo {
+                artist: artist_opt(&sub.artist).map(str::to_owned),
+                title: track.title.clone(),
+                album: (!sub.album.is_empty()).then(|| sub.album.clone()),
+                file: target.clone(),
+                original_file_name: track.source_file.clone(),
+                original_title: get_title_from(&source).ok(),
+            };
+            if video.lost_its_marker() {
+                videos.push(video);
+            }
+
             jobs.push(CopyJob {
                 source,
                 target,
@@ -405,6 +426,10 @@ pub fn execute_plan_impl(
     if jobs.is_empty() {
         return Err("Nothing to copy: the plan has no included tracks.".to_owned());
     }
+
+    let official_videos = videos.len();
+    let list_file = expand_tilde(req.official_videos_file.trim());
+    update_video_list(&list_file, videos, &HashMap::new())?;
 
     let total = jobs.len();
     on_progress(ExecuteProgress {
@@ -452,10 +477,17 @@ pub fn execute_plan_impl(
         });
     }
 
-    Ok(format!(
+    let mut message = format!(
         "Copied {} track(s) to the destination. The library was not modified.",
         jobs.len()
-    ))
+    );
+    if official_videos > 0 {
+        message += &format!(
+            " {official_videos} of them were official videos and are listed in {}.",
+            list_file.display()
+        );
+    }
+    Ok(message)
 }
 
 #[cfg(test)]
@@ -517,6 +549,7 @@ mod tests {
                 global: global.clone(),
                 overrides: HashMap::new(),
                 plan,
+                official_videos_file: String::new(),
             },
             |_| {},
         )
@@ -581,6 +614,105 @@ mod tests {
             plan.subfolders.values().next().unwrap().tracks[0].title,
             name
         );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn only_folders_without_any_album_tag_are_looked_up() {
+        let root = std::env::temp_dir().join(format!("varnisher-lookup-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for (folder, album) in [("With", Some("Album")), ("Without", None)] {
+            let file = root.join(folder).join("Song.mp3");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, b"").unwrap();
+            set_artist_to(&file, "Band").unwrap();
+            if let Some(album) = album {
+                set_id3_album_name_to(&file, album).unwrap();
+            }
+        }
+        let needing_lookup = |enabled: &[&str]| -> Vec<String> {
+            let plan = calculate_plan_impl(CalculatePlanRequest {
+                source_folder: root.clone(),
+                global: GlobalSettings {
+                    destination_folder: String::new(),
+                    plugins: enabled
+                        .iter()
+                        .map(|name| PluginConfig {
+                            name: name.to_string(),
+                            enabled: true,
+                            options: vec![],
+                        })
+                        .collect(),
+                    noise_words: vec![],
+                },
+                overrides: HashMap::new(),
+                existing_plan: None,
+            });
+            let subfolders = plan.unwrap().subfolders.into_values();
+            subfolders
+                .filter(|s| s.needs_lookup)
+                .map(|s| s.name)
+                .collect()
+        };
+        assert_eq!(
+            needing_lookup(&["album_tagging", "album_lookup"]),
+            ["Without"]
+        );
+        assert!(needing_lookup(&["album_tagging"]).is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn importing_lists_official_videos() {
+        let root = std::env::temp_dir().join(format!("varnisher-videos-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("library/Folder");
+        fs::create_dir_all(&dir).unwrap();
+        for name in ["A (Official Video).mp3", "B.mp3"] {
+            let file = dir.join(name);
+            fs::write(&file, b"").unwrap();
+            set_artist_to(&file, "Band").unwrap();
+            set_id3_album_name_to(&file, "Album").unwrap();
+        }
+        let global = GlobalSettings {
+            destination_folder: root.join("out").to_string_lossy().into_owned(),
+            plugins: ["album_tagging", "track_sorting", "name_shortening"]
+                .map(|name| PluginConfig {
+                    name: name.to_owned(),
+                    enabled: true,
+                    options: vec![],
+                })
+                .to_vec(),
+            noise_words: vec!["video".to_owned()],
+        };
+        let plan = calculate_plan_impl(CalculatePlanRequest {
+            source_folder: root.join("library"),
+            global: global.clone(),
+            overrides: HashMap::new(),
+            existing_plan: None,
+        })
+        .unwrap();
+        let list_file = root.join("videos.json");
+        let message = execute_plan_impl(
+            ExecutePlanRequest {
+                source_folder: root.join("library"),
+                global,
+                overrides: HashMap::new(),
+                plan,
+                official_videos_file: list_file.to_string_lossy().into_owned(),
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert!(message.contains("1 of them"), "{message}");
+        let list: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&list_file).unwrap()).unwrap();
+        let tracks = list["tracks"].as_array().unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0]["title"], "A");
+        assert_eq!(tracks[0]["artist"], "Band");
+        assert_eq!(tracks[0]["originalFileName"], "A (Official Video).mp3");
+        assert!(Path::new(tracks[0]["file"].as_str().unwrap()).is_file());
         fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -5,6 +5,9 @@ import type {
   Plan,
   PlannedTrack,
 } from "../types/musicVarnisher.ts";
+import type { LookupState } from "../hooks/useAlbumLookups";
+import { LookupNote } from "./LookupNote";
+import { NameChoices } from "./NameChoices";
 import styles from "./SubfoldersSection.module.css";
 
 export interface SubfoldersSectionProps {
@@ -12,6 +15,7 @@ export interface SubfoldersSectionProps {
   overrides: Record<string, FolderOverride>;
   plan: Plan | null;
   baseline: Plan | null;
+  lookupStates: Record<string, LookupState>;
   defaultDestination: string;
   onUpdateField: (
     folderId: string,
@@ -37,6 +41,7 @@ export function SubfoldersSection({
   overrides,
   plan,
   baseline,
+  lookupStates,
   defaultDestination,
   onUpdateField,
   onUpdateDestination,
@@ -145,26 +150,25 @@ export function SubfoldersSection({
                   </summary>
 
                   <div className={styles.folderBody}>
-                    {sub?.conflicts.map((conflict) => (
-                      <div key={conflict.field} className={styles.conflict}>
-                        <span>
-                          Conflicting {conflict.field} names, click one to use it:
-                        </span>
-                        {conflict.names.map((name) => (
-                          <button
-                            key={name}
-                            type="button"
-                            className={styles.conflictName}
-                            aria-pressed={sub[conflict.field] === name}
-                            onClick={() =>
-                              onUpdateField(folder.id, conflict.field, name)
-                            }
-                          >
-                            {name}
-                          </button>
-                        ))}
-                      </div>
+                    {sub?.conflicts.map(({ field, names }) => (
+                      <NameChoices
+                        key={field}
+                        label={`Conflicting ${field} names, click one to use it:`}
+                        names={names}
+                        selected={sub[field]}
+                        onPick={(name) => onUpdateField(folder.id, field, name)}
+                      />
                     ))}
+
+                    {sub?.needsLookup && !sub.album.trim() && (
+                      <p className={styles.info}>
+                        No album tag found in any file.
+                      </p>
+                    )}
+                    <LookupNote
+                      className={styles.info}
+                      state={lookupStates[folder.id]}
+                    />
 
                     {sub?.needsReview && sub.warnings.length > 0 && (
                       <ul className={styles.warnings} role="alert">

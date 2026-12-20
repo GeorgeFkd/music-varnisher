@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 id3 = "1.17.6"
 reqwest = {version = "0.13.5", features= ["blocking","query","json"] }
+serde_json = "1.0"
 serde = {version = "1.0.230", features = ["derive"] }
 
 [lib]

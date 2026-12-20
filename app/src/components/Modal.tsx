@@ -5,10 +5,18 @@ export interface ModalProps {
   title: string;
   isOpen: boolean;
   onClose: () => void;
+  /** Asks before doing something. Without it there is only a button to close. */
+  confirm?: { label: string; onConfirm: () => void };
   children: ReactNode;
 }
 
-export function Modal({ title, isOpen, onClose, children }: ModalProps) {
+export function Modal({
+  title,
+  isOpen,
+  onClose,
+  confirm,
+  children,
+}: ModalProps) {
   const titleId = useId();
 
   useEffect(() => {
@@ -56,8 +64,21 @@ export function Modal({ title, isOpen, onClose, children }: ModalProps) {
         <div className={styles.modalBody}>{children}</div>
 
         <footer className={styles.modalFooter}>
-          <button type="button" className={styles.primaryBtn} onClick={onClose}>
-            Got it
+          {confirm && (
+            <button
+              type="button"
+              className={styles.secondaryBtn}
+              onClick={onClose}
+            >
+              Cancel
+            </button>
+          )}
+          <button
+            type="button"
+            className={styles.primaryBtn}
+            onClick={confirm ? confirm.onConfirm : onClose}
+          >
+            {confirm ? confirm.label : "Got it"}
           </button>
         </footer>
       </div>

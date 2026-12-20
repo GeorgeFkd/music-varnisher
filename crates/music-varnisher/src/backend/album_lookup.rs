@@ -8,8 +8,29 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub type ErrorType = Box<dyn std::error::Error>;
 
+/// Enough to be sure if all of them are on the same studio album and on no other one.
+const MIN_TRACKS_TO_SEARCH: usize = 3;
+
 /// Every searched track is one or more requests to a rate limited service.
 const MAX_TRACKS_TO_SEARCH: usize = 5;
+
+#[derive(Debug)]
+pub enum LookupError {
+    /// The search worked, but there is no clear result
+    NoMatch(String),
+    /// The catalog could not be asked
+    Catalog(String),
+}
+
+impl std::error::Error for LookupError {}
+
+impl std::fmt::Display for LookupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LookupError::NoMatch(message) | LookupError::Catalog(message) => f.write_str(message),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackQuery {
@@ -64,16 +85,21 @@ pub fn find_album(
     catalog: &dyn MusicCatalog,
     tracks: &[TrackQuery],
     tracks_in_folder: usize,
-) -> Result<String, ErrorType> {
+) -> Result<String, LookupError> {
     let searched = pick_tracks_to_search(tracks);
     if searched.is_empty() {
-        return Err("there are no track titles to search with".into());
+        let message = "there are no track titles to search with";
+        return Err(LookupError::NoMatch(message.to_owned()));
     }
 
     let mut candidates: BTreeMap<String, Candidate> = BTreeMap::new();
+    let mut searched_count = 0;
     for (index, track) in searched.iter().enumerate() {
         let wanted_title = normalize(&track.title);
-        for found in catalog.find_appearances(track)? {
+        let appearances = catalog
+            .find_appearances(track)
+            .map_err(|e| LookupError::Catalog(e.to_string()))?;
+        for found in appearances {
             if normalize(&found.track_title) != wanted_title {
                 continue;
             }
@@ -91,25 +117,38 @@ pub fn find_album(
             candidate.matched_tracks.insert(index);
             candidate.track_count_distance = candidate.track_count_distance.min(distance);
         }
+        searched_count = index + 1;
+        if is_already_clear(&candidates, searched_count) {
+            break;
+        }
     }
 
-    pick_album(candidates.into_values().collect(), searched.len())
+    pick_album(candidates.into_values().collect(), searched_count)
 }
 
-fn pick_album(candidates: Vec<Candidate>, searched: usize) -> Result<String, ErrorType> {
+/// True if one studio album has all the tracks so far, and no other one does.
+fn is_already_clear(candidates: &BTreeMap<String, Candidate>, searched: usize) -> bool {
+    let titles: BTreeSet<&str> = candidates
+        .values()
+        .filter(|c| c.is_studio_album && c.matched_tracks.len() == searched)
+        .map(|c| c.title.as_str())
+        .collect();
+    searched >= MIN_TRACKS_TO_SEARCH && titles.len() == 1
+}
+
+fn pick_album(candidates: Vec<Candidate>, searched: usize) -> Result<String, LookupError> {
     let best_rank = candidates
         .iter()
         .map(Candidate::rank)
         .max()
-        .ok_or("none of the tracks were found")?;
+        .ok_or_else(|| LookupError::NoMatch("none of the tracks were found".to_owned()))?;
 
     let matched = best_rank.0;
     if matched * 2 <= searched {
-        return Err(format!(
+        return Err(LookupError::NoMatch(format!(
             "the tracks don't seem to be from the same album, \
              the best match has only {matched} of the {searched} searched tracks"
-        )
-        .into());
+        )));
     }
 
     // Distinct albums with the same title are fine, the title is all we need.
@@ -119,7 +158,8 @@ fn pick_album(candidates: Vec<Candidate>, searched: usize) -> Result<String, Err
         .map(|c| c.title.as_str())
         .collect();
     if best_titles.len() > 1 {
-        return Err(format!("several albums match equally well: {best_titles:?}").into());
+        let message = format!("several albums match equally well: {best_titles:?}");
+        return Err(LookupError::NoMatch(message));
     }
     Ok(best_titles
         .into_iter()
@@ -129,7 +169,8 @@ fn pick_album(candidates: Vec<Candidate>, searched: usize) -> Result<String, Err
 }
 
 /// Up to MAX_TRACKS_TO_SEARCH tracks with distinct titles, spread evenly over the folder.
-fn pick_tracks_to_search(tracks: &[TrackQuery]) -> Vec<TrackQuery> {
+/// So are the first ones of them, as the search might stop early.
+pub(crate) fn pick_tracks_to_search(tracks: &[TrackQuery]) -> Vec<TrackQuery> {
     let mut seen = BTreeSet::new();
     let distinct: Vec<TrackQuery> = tracks
         .iter()
@@ -145,7 +186,10 @@ fn pick_tracks_to_search(tracks: &[TrackQuery]) -> Vec<TrackQuery> {
         .collect();
 
     let count = distinct.len().min(MAX_TRACKS_TO_SEARCH);
+    let odd = (1..count).step_by(2);
     (0..count)
+        .step_by(2)
+        .chain(odd)
         .map(|i| distinct[i * distinct.len() / count].clone())
         .collect()
 }
@@ -184,5 +228,49 @@ fn normalize(title: &str) -> String {
         lower.trim().to_owned()
     } else {
         letters
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    struct Catalog {
+        albums: &'static [&'static str],
+        searches: Cell<usize>,
+    }
+
+    impl MusicCatalog for Catalog {
+        fn find_appearances(&self, t: &TrackQuery) -> Result<Vec<AlbumAppearance>, ErrorType> {
+            self.searches.set(self.searches.get() + 1);
+            let appearances = self.albums.iter().map(|album| AlbumAppearance {
+                album_id: album.to_string(),
+                album_title: album.to_string(),
+                track_title: t.title.clone(),
+                is_studio_album: true,
+                track_count: None,
+            });
+            Ok(appearances.collect())
+        }
+    }
+
+    #[test]
+    fn search_stops_early_only_if_the_album_is_clear() {
+        let tracks: Vec<TrackQuery> = (0..10)
+            .map(|i| TrackQuery {
+                title: format!("Song {i}"),
+                artist: None,
+            })
+            .collect();
+        for (albums, expected) in [(&["A"][..], 3), (&["A", "B"][..], 5), (&[][..], 5)] {
+            let catalog = Catalog {
+                albums,
+                searches: Cell::new(0),
+            };
+            let found = find_album(&catalog, &tracks, tracks.len());
+            assert_eq!(found.is_ok(), expected == 3);
+            assert_eq!(catalog.searches.get(), expected);
+        }
     }
 }

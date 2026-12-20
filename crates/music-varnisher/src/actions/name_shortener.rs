@@ -74,7 +74,58 @@ impl NameShortener {
     }
 }
 
+/// A track number at the start of a file name, like "T001-", "01. " or "1 - ".
+pub struct NumberPrefix {
+    pub number: u16,
+    /// In bytes, including the separator
+    pub length: usize,
+    /// False for "99 Luftballons", where the number could belong to the title
+    pub is_certain: bool,
+}
+
+pub fn split_number_prefix(name: &str) -> Option<NumberPrefix> {
+    let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
+
+    // The form written by numbered_name
+    if let Some(rest) = name.strip_prefix('T') {
+        let count = digits(rest);
+        if count >= 3 && rest[count..].starts_with('-') && rest.len() > count + 1 {
+            return Some(NumberPrefix {
+                number: rest[..count].parse().ok()?,
+                length: count + 2,
+                is_certain: true,
+            });
+        }
+    }
+
+    let count = digits(name);
+    if !(1..=3).contains(&count) {
+        return None;
+    }
+    let rest = &name[count..];
+    let title = rest.trim_start_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '.' | '-' | '–' | '_' | ')' | ':')
+    });
+    let separator = &rest[..rest.len() - title.len()];
+    let has_space = separator.contains(char::is_whitespace);
+    // "10.000 Days" and "24-7" are not numbered
+    let is_one_number = !has_space && title.starts_with(|c: char| c.is_ascii_digit());
+    if separator.is_empty() || title.is_empty() || is_one_number {
+        return None;
+    }
+    Some(NumberPrefix {
+        number: name[..count].parse().ok()?,
+        length: count + separator.len(),
+        is_certain: name.starts_with('0') || !separator.trim().is_empty(),
+    })
+}
+
 fn strip_leading_track_num(input: &str) -> &str {
+    if input.starts_with('T')
+        && let Some(prefix) = split_number_prefix(input)
+    {
+        return &input[prefix.length..];
+    }
     let bytes = input.as_bytes();
     let mut i = 0;
     while i < bytes.len() && bytes[i].is_ascii_digit() {
@@ -147,6 +198,49 @@ fn has_noise_word(text: &str, noise: &[Vec<String>]) -> bool {
     noise
         .iter()
         .any(|entry| words.windows(entry.len()).any(|w| w == entry.as_slice()))
+}
+
+/// True for names like "Song (Official Video)" or "Song - Official Music Video", but not for
+/// "Video Killed the Radio Star". Lyric videos don't count, as they usually have the normal audio.
+pub fn is_official_video(text: &str) -> bool {
+    let mut rest = text;
+    let mut in_brackets = false;
+    loop {
+        let end = rest.find(['(', '[', ')', ']']);
+        let words = split_words(&rest[..end.unwrap_or(rest.len())]);
+        if names_a_video(&words, in_brackets) {
+            return true;
+        }
+        let Some(end) = end else {
+            return false;
+        };
+        in_brackets = rest[end..].starts_with(['(', '[']);
+        rest = &rest[end + 1..];
+    }
+}
+
+fn names_a_video(words: &[String], in_brackets: bool) -> bool {
+    const VIDEO: &[&str] = &["video", "videoclip", "mv"];
+    const OTHER_UPLOADS: &[&str] = &["lyric", "lyrics", "audio", "visualizer", "visualiser"];
+    const IN_BETWEEN: &[&str] = &["music", "hd", "hq", "4k", "uhd", "full", "original"];
+
+    let is_one_of = |word: &String, list: &[&str]| list.contains(&word.as_str());
+    if in_brackets {
+        return words.iter().any(|w| is_one_of(w, VIDEO))
+            && !words.iter().any(|w| is_one_of(w, OTHER_UPLOADS));
+    }
+    // Could be part of the song's name, so it has to say "official" or "music" in front
+    (0..words.len())
+        .filter(|&i| is_one_of(&words[i], VIDEO))
+        .any(|i| {
+            let before = &words[..i];
+            before.last().is_some_and(|w| w == "music")
+                || before
+                    .iter()
+                    .rev()
+                    .find(|w| !is_one_of(w, IN_BETWEEN))
+                    .is_some_and(|w| w == "official")
+        })
 }
 
 /// Index of the first word of the noise at the end, or the number of words if there is none.
@@ -423,7 +517,64 @@ mod tests {
     }
 
     #[test]
+    fn number_prefixes_are_recognised() {
+        for (name, number, title, is_certain) in [
+            ("T001-One", 1, "One", true),
+            ("01. One", 1, "One", true),
+            ("7 - One", 7, "One", true),
+            ("07 One", 7, "One", true),
+            ("99 Luftballons", 99, "Luftballons", false),
+        ] {
+            let prefix = split_number_prefix(name).unwrap();
+            assert_eq!(prefix.number, number);
+            assert_eq!(&name[prefix.length..], title);
+            assert_eq!(prefix.is_certain, is_certain, "for {name:?}");
+        }
+        for name in [
+            "One",
+            "1979",
+            "10.000 Days",
+            "24-7",
+            "T001-",
+            "TNT",
+            "1999 - Live",
+        ] {
+            assert!(split_number_prefix(name).is_none(), "for {name:?}");
+        }
+    }
+
+    #[test]
+    fn number_added_by_an_earlier_run_is_replaced() {
+        assert_eq!(clean_file_name("T001-One.mp3", None), "One.mp3");
+    }
+
+    #[test]
     fn name_without_extension_is_left_alone() {
         assert_eq!(clean_file_name("cover", Some("Metallica")), "cover");
+    }
+
+    #[test]
+    fn official_videos_are_recognised() {
+        for name in [
+            "Song (Official Video)",
+            "Song [Official HD Music Video] (Remastered)",
+            "Song - Official Video HD.mp3",
+            "Song Official Music Video",
+            "Song (Video)",
+            "Song [MV]",
+            "Video Killed the Radio Star (Official Video)",
+        ] {
+            assert!(is_official_video(name), "{name}");
+        }
+        for name in [
+            "Video Killed the Radio Star",
+            "Song (Official Audio)",
+            "Song (Official Lyric Video)",
+            "Song - Official Lyric Video",
+            "Official Girl",
+            "Song (Live)",
+        ] {
+            assert!(!is_official_video(name), "{name}");
+        }
     }
 }

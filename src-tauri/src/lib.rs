@@ -1,5 +1,7 @@
 pub mod commands;
 pub mod config;
+pub mod lookup;
+pub mod repair;
 pub mod types;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -21,6 +23,11 @@ pub fn run() {
             commands::calculate_plan,
             commands::remove_artist_from_tracks,
             commands::execute_plan,
+            lookup::look_up_album,
+            repair::check_library,
+            repair::check_library_folder,
+            repair::create_repaired_copy,
+            repair::repair_in_place,
             config::load_config,
             config::save_config
         ])

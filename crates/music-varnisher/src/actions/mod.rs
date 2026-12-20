@@ -7,6 +7,7 @@ use std::{
 use crate::backend::format_is_supported;
 
 pub mod album_tagger;
+pub mod library_repair;
 pub mod name_shortener;
 pub mod track_sorter;
 pub use track_sorter::{TrackSorter, numbered_name};

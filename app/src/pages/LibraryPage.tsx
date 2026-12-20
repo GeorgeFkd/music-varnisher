@@ -4,6 +4,7 @@ import { GlobalSettingsSection } from "../components/GlobalSettingsSection";
 import { SubfoldersSection } from "../components/SubfoldersSection";
 import { InfoButton } from "../components/InfoButton";
 import { InfoModal } from "../components/InfoModal";
+import { ProgressStatus } from "../components/ProgressStatus";
 import { ActionFooter } from "../components/ActionFooter";
 import styles from "./LibraryPage.module.css";
 
@@ -35,6 +36,8 @@ export function LibraryPage({ mv }: LibraryPageProps) {
       <GlobalSettingsSection
         global={mv.global}
         configPath={mv.configPath}
+        albumCacheFile={mv.albumCacheFile}
+        officialVideosFile={mv.officialVideosFile}
         highlightDestination={mv.plan?.highlightDestination ?? false}
         globalPrompt={mv.plan?.globalPrompt ?? null}
         onTogglePlugin={mv.toggleGlobalPlugin}
@@ -50,28 +53,20 @@ export function LibraryPage({ mv }: LibraryPageProps) {
         onUpdateDestination={mv.setSubfolderDestinationOverride}
         onUpdateTrack={mv.updatePlannedTrack}
         baseline={mv.baseline}
+        lookupStates={mv.lookups.states}
         reviewGroup={mv.reviewGroup}
         reviewed={mv.reviewed}
         onToggleReviewed={(folderId) => void mv.toggleReviewed(folderId)}
       />
 
-      {mv.executeProgress && (
-        <div aria-live="polite">
-          <progress
-            value={mv.executeProgress.current}
-            max={Math.max(mv.executeProgress.total, 1)}
-          />
-          <span>
-            {mv.executeProgress.current}/{mv.executeProgress.total} — {mv.executeProgress.message}
-          </span>
-        </div>
-      )}
+      <ProgressStatus progress={mv.executeProgress} />
 
       <ActionFooter
         statusMessage={mv.statusMessage}
         errorMessage={mv.errorMessage}
         isBusy={mv.isBusy}
         hasPlan={mv.plan !== null}
+        lookups={mv.lookups}
         onCalculateChanges={() => void mv.handleCalculateChanges()}
         onExecutePlan={() => void mv.handleExecutePlan()}
       />

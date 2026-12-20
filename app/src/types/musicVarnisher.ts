@@ -33,6 +33,12 @@ export interface GlobalSettings {
 
 export interface AppConfig {
   sourceFolder: string;
+  repairLibraryFolder: string;
+  repairDestinationFolder: string;
+  repairUniformNames: boolean;
+  repairInPlace: boolean;
+  albumCacheFile: string;
+  officialVideosFile: string;
   global: GlobalSettings;
 }
 
@@ -41,6 +47,79 @@ export interface LoadedConfig {
   config: AppConfig | null;
   error: string | null;
   defaultNoiseWords: string[];
+  albumCacheFile: string;
+  officialVideosFile: string;
+}
+
+export interface ExecuteProgress {
+  current: number;
+  total: number;
+  message: string;
+}
+
+export type FolderKind = "album" | "playlist";
+export type FixKind = "artist" | "album" | "titles" | "fileNames" | "numbers";
+export type NumberSource = "tags" | "fileNames" | "alphabetical";
+
+export interface RepairDecisions {
+  kind: FolderKind | null;
+  artist: string | null;
+  album: string | null;
+  numbering: NumberSource | null;
+  onlineAlbum: string | null;
+  skipped: FixKind[];
+}
+
+export interface Fix {
+  kind: FixKind;
+  problem: string;
+  canChoose: boolean;
+  needsChoice: boolean;
+  enabled: boolean;
+  names: string[];
+  chosenName: string | null;
+  numberSources: NumberSource[];
+  chosenNumberSource: NumberSource | null;
+  changes: { before: string; after: string }[];
+}
+
+export interface FolderReport {
+  kind: FolderKind;
+  trackCount: number;
+  isAlbumMissing: boolean;
+  unreadable: string[];
+  fixes: Fix[];
+}
+
+export interface AlbumLookup {
+  album: string | null;
+  message: string | null;
+  serviceFailed: boolean;
+  cacheProblem: string | null;
+}
+
+export interface LibraryCheck {
+  copyName: string;
+  totalBytes: number;
+  folders: { name: string; report: FolderReport }[];
+}
+
+export interface RepairResult {
+  path: string;
+  repairedFolders: number;
+  unrepairedFolders: string[];
+  copiedFiles: number;
+  officialVideos: number;
+  skippedFiles: string[];
+}
+
+export interface InPlaceResult {
+  path: string;
+  repairedFolders: number;
+  unrepairedFolders: string[];
+  changedFiles: number;
+  officialVideos: number;
+  error: string | null;
 }
 
 export interface FolderOverride {
@@ -81,6 +160,7 @@ export interface PlannedSubfolder {
   tracks: PlannedTrack[];
   warnings: string[];
   conflicts: TagConflict[];
+  needsLookup: boolean;
 }
 
 export interface Plan {
@@ -104,6 +184,7 @@ export interface ExecutePlanRequest {
   global: GlobalSettings;
   overrides: Record<string, FolderOverride>;
   plan: Plan;
+  officialVideosFile: string;
 }
 
 // export interface ActionsEnabled {

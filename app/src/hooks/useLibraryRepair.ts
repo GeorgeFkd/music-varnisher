@@ -1,0 +1,362 @@
+import { useEffect, useRef, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { listen } from "@tauri-apps/api/event";
+import {
+  checkLibrary,
+  checkLibraryFolder,
+  createRepairedCopy,
+  repairInPlace,
+} from "../api/musicVarnisher.ts";
+import type {
+  ExecuteProgress,
+  FixKind,
+  FolderReport,
+  InPlaceResult,
+  LibraryCheck,
+  RepairDecisions,
+  RepairResult,
+} from "../types/musicVarnisher.ts";
+import { useAlbumLookups } from "./useAlbumLookups.ts";
+import type { MusicVarnisher } from "./useMusicVarnisher.ts";
+
+/** "fine": nothing to do, "ready": all fixes are obvious or decided, "choice": one is undecided */
+export type FolderState = "fine" | "ready" | "choice";
+
+export interface RepairFolderEntry {
+  name: string;
+  report: FolderReport;
+  decisions: RepairDecisions;
+  /** The state after the check. Used for the order, so folders don't jump around. */
+  initialState: FolderState;
+}
+
+export function folderState(report: FolderReport): FolderState {
+  if (report.fixes.some((fix) => fix.needsChoice)) return "choice";
+  if (report.fixes.length > 0 || report.unreadable.length > 0) return "ready";
+  return "fine";
+}
+
+const NO_DECISIONS: RepairDecisions = {
+  kind: null,
+  artist: null,
+  album: null,
+  numbering: null,
+  onlineAlbum: null,
+  skipped: [],
+};
+
+const STATE_ORDER: FolderState[] = ["choice", "ready", "fine"];
+
+/** The check that is shown, with the settings it was made with. */
+interface CheckInfo {
+  libraryFolder: string;
+  noiseWords: string[];
+  uniformNames: boolean;
+  copyName: string;
+  totalBytes: number;
+}
+
+export function useLibraryRepair(mv: MusicVarnisher) {
+  const [check, setCheck] = useState<CheckInfo | null>(null);
+  const [folders, setFolders] = useState<RepairFolderEntry[]>([]);
+  const lookups = useAlbumLookups(mv.albumCacheFile);
+  // The current folders for lookups, which finish long after they were started
+  const latestFolders = useRef<RepairFolderEntry[]>([]);
+  const latestCheck = useRef<CheckInfo | null>(null);
+  const [isBusy, setIsBusy] = useState<boolean>(false);
+  const [pendingChecks, setPendingChecks] = useState<number>(0);
+  const [progress, setProgress] = useState<ExecuteProgress | null>(null);
+  const [result, setResult] = useState<RepairResult | null>(null);
+  const [inPlaceResult, setInPlaceResult] = useState<InPlaceResult | null>(
+    null
+  );
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  // Only the answer to the last decision of a folder counts
+  const latestRequest = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    const unlisten = listen<ExecuteProgress>("repair-progress", (event) => {
+      setProgress(event.payload);
+    });
+    return () => {
+      void unlisten.then((stop) => stop());
+    };
+  }, []);
+
+  function updateFolders(
+    update: (previous: RepairFolderEntry[]) => RepairFolderEntry[]
+  ) {
+    latestFolders.current = update(latestFolders.current);
+    setFolders(latestFolders.current);
+  }
+
+  function updateCheck(info: CheckInfo | null) {
+    latestCheck.current = info;
+    setCheck(info);
+  }
+
+  function clearCheck() {
+    lookups.reset();
+    latestRequest.current = {};
+    updateCheck(null);
+    updateFolders(() => []);
+    setResult(null);
+    setInPlaceResult(null);
+    setErrorMessage(null);
+  }
+
+  async function pickLibrary() {
+    const selected = await open({ directory: true, title: "Select library" });
+    if (typeof selected !== "string" || selected.length === 0) return;
+    mv.setRepairLibraryFolder(selected);
+    clearCheck();
+  }
+
+  async function pickDestination() {
+    const selected = await open({
+      directory: true,
+      title: "Select where to put the repaired copy",
+    });
+    if (typeof selected !== "string" || selected.length === 0) return;
+    mv.setRepairDestinationFolder(selected);
+    setResult(null);
+  }
+
+  async function runCheck() {
+    clearCheck();
+    setIsBusy(true);
+    const libraryFolder = mv.repairLibraryFolder;
+    try {
+      const found: LibraryCheck = await checkLibrary(
+        libraryFolder,
+        mv.global.noiseWords,
+        mv.repairUniformNames,
+        {}
+      );
+      updateFolders(() =>
+        found.folders
+          .map(({ name, report }) => ({
+            name,
+            report,
+            decisions: NO_DECISIONS,
+            initialState: folderState(report),
+          }))
+          .sort(
+            (a, b) =>
+              STATE_ORDER.indexOf(a.initialState) -
+                STATE_ORDER.indexOf(b.initialState) ||
+              a.name.localeCompare(b.name)
+          )
+      );
+      updateCheck({
+        libraryFolder,
+        noiseWords: mv.global.noiseWords,
+        uniformNames: mv.repairUniformNames,
+        copyName: found.copyName,
+        totalBytes: found.totalBytes,
+      });
+
+      const isLookupEnabled = mv.global.plugins.some(
+        (p) => p.name === "album_lookup" && p.enabled
+      );
+      // Not awaited, so the problems can be solved in the meantime
+      void lookups.start(
+        libraryFolder,
+        latestFolders.current
+          .filter((f) => isLookupEnabled && f.report.isAlbumMissing)
+          .map((f) => ({ id: f.name, folder: f.name })),
+        (name, album) => void recheck(name, { onlineAlbum: album })
+      );
+    } catch (err) {
+      setErrorMessage(String(err));
+    } finally {
+      setIsBusy(false);
+      setProgress(null);
+    }
+  }
+
+  /** Applies the setting to all folders, and keeps what was already decided. */
+  async function setUniformNames(uniformNames: boolean) {
+    mv.setRepairUniformNames(uniformNames);
+    if (!check) return;
+    setResult(null);
+    setErrorMessage(null);
+    setIsBusy(true);
+    // Used by lookups that finish from now on. Earlier answers are outdated.
+    updateCheck({ ...check, uniformNames });
+    const requests: Record<string, number> = {};
+    for (const { name } of latestFolders.current) {
+      requests[name] = (latestRequest.current[name] ?? 0) + 1;
+    }
+    latestRequest.current = { ...requests };
+    try {
+      const found = await checkLibrary(
+        check.libraryFolder,
+        check.noiseWords,
+        uniformNames,
+        Object.fromEntries(
+          latestFolders.current.map((f) => [f.name, f.decisions])
+        )
+      );
+      const reports = new Map(found.folders.map((f) => [f.name, f.report]));
+      updateFolders((prev) =>
+        prev.map((folder) => {
+          const report = reports.get(folder.name);
+          const isLatest =
+            latestRequest.current[folder.name] === requests[folder.name];
+          return report && isLatest ? { ...folder, report } : folder;
+        })
+      );
+    } catch (err) {
+      // The folders would not match the setting anymore
+      clearCheck();
+      setErrorMessage(String(err));
+    } finally {
+      setIsBusy(false);
+      setProgress(null);
+    }
+  }
+
+  function decide(name: string, patch: Partial<RepairDecisions>) {
+    if (!check) return;
+    if (patch.album || patch.kind === "playlist") lookups.skip(name);
+    setResult(null);
+    setErrorMessage(null);
+    void recheck(name, patch);
+  }
+
+  /** Changes what was decided for a folder and works out its fixes again. */
+  async function recheck(name: string, patch: Partial<RepairDecisions>) {
+    const info = latestCheck.current;
+    const folder = latestFolders.current.find((f) => f.name === name);
+    if (!info || !folder) return;
+    const decisions = { ...folder.decisions, ...patch };
+    const request = (latestRequest.current[name] ?? 0) + 1;
+    latestRequest.current[name] = request;
+    updateFolders((prev) =>
+      prev.map((f) => (f.name === name ? { ...f, decisions } : f))
+    );
+    setPendingChecks((prev) => prev + 1);
+    try {
+      const report = await checkLibraryFolder(
+        info.libraryFolder,
+        name,
+        info.noiseWords,
+        info.uniformNames,
+        decisions
+      );
+      if (latestRequest.current[name] === request) {
+        updateFolders((prev) =>
+          prev.map((f) => (f.name === name ? { ...f, report } : f))
+        );
+      }
+    } catch (err) {
+      setErrorMessage(String(err));
+    } finally {
+      setPendingChecks((prev) => prev - 1);
+    }
+  }
+
+  /** Choosing something also ticks its fix. */
+  function choose(
+    name: string,
+    fix: FixKind,
+    choice: Partial<RepairDecisions>
+  ) {
+    const skipped = folders.find((f) => f.name === name)?.decisions.skipped;
+    decide(name, {
+      ...choice,
+      skipped: (skipped ?? []).filter((kind) => kind !== fix),
+    });
+  }
+
+  function toggleFix(name: string, fix: FixKind) {
+    const skipped =
+      folders.find((f) => f.name === name)?.decisions.skipped ?? [];
+    decide(name, {
+      skipped: skipped.includes(fix)
+        ? skipped.filter((kind) => kind !== fix)
+        : [...skipped, fix],
+    });
+  }
+
+  /** The folders that are not in here stay as they are. */
+  function decisionsToApply(): Record<string, RepairDecisions> {
+    return Object.fromEntries(
+      folders
+        .filter((f) => folderState(f.report) !== "fine")
+        .map((f) => [f.name, f.decisions])
+    );
+  }
+
+  async function changeLibrary() {
+    if (!check) return;
+    setErrorMessage(null);
+    setIsBusy(true);
+    lookups.cancel();
+    try {
+      const changed = await repairInPlace(
+        check.libraryFolder,
+        check.noiseWords,
+        check.uniformNames,
+        decisionsToApply(),
+        mv.officialVideosFile
+      );
+      // What was checked has changed
+      clearCheck();
+      setInPlaceResult(changed);
+    } catch (err) {
+      setErrorMessage(String(err));
+    } finally {
+      setIsBusy(false);
+      setProgress(null);
+    }
+  }
+
+  async function createCopy() {
+    if (!check) return;
+    setErrorMessage(null);
+    setResult(null);
+    setIsBusy(true);
+    try {
+      setResult(
+        await createRepairedCopy(
+          check.libraryFolder,
+          mv.repairDestinationFolder,
+          check.noiseWords,
+          check.uniformNames,
+          decisionsToApply(),
+          mv.officialVideosFile
+        )
+      );
+    } catch (err) {
+      setErrorMessage(String(err));
+    } finally {
+      setIsBusy(false);
+      setProgress(null);
+    }
+  }
+
+  return {
+    check,
+    folders,
+    isBusy,
+    lookups,
+    isUpdating: pendingChecks > 0,
+    progress,
+    result,
+    inPlaceResult,
+    errorMessage,
+    pickLibrary,
+    pickDestination,
+    runCheck,
+    setUniformNames,
+    decide,
+    choose,
+    toggleFix,
+    createCopy,
+    changeLibrary,
+  };
+}
+
+export type LibraryRepair = ReturnType<typeof useLibraryRepair>;

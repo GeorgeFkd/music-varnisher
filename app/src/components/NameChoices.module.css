@@ -1,0 +1,34 @@
+.conflict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.6rem 0.8rem;
+  border-radius: 6px;
+  background-color: #fef3c7;
+  border: 1px solid #fde68a;
+  font-size: 0.85rem;
+  color: #92400e;
+}
+
+.conflictName {
+  padding: 0.25rem 0.7rem;
+  border: 1px solid #d97706;
+  border-radius: 999px;
+  background-color: #ffffff;
+  color: #92400e;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.conflictName:hover {
+  background-color: #fde68a;
+}
+
+.conflictName[aria-pressed="true"] {
+  border-color: #92400e;
+  background-color: #92400e;
+  color: #ffffff;
+}

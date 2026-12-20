@@ -1,0 +1,167 @@
+.folder {
+  border: 1px solid #e4e4e7;
+  border-radius: 6px;
+  background-color: #ffffff;
+}
+
+.needsChoice {
+  border-color: #f59e0b;
+  background-color: #fffbeb;
+}
+
+.summary {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.6rem 0.8rem;
+  cursor: pointer;
+  color: #18181b;
+  font-size: 0.92rem;
+}
+
+.name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.badge {
+  padding: 0.1rem 0.55rem;
+  border: 1px solid #e4e4e7;
+  border-radius: 999px;
+  background-color: #f4f4f5;
+  color: #3f3f46;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.choice {
+  border-color: #fde68a;
+  background-color: #fef3c7;
+  color: #92400e;
+}
+
+.ready {
+  border-color: #bfdbfe;
+  background-color: #dbeafe;
+  color: #1e40af;
+}
+
+.fine {
+  border-color: #bbf7d0;
+  background-color: #dcfce7;
+  color: #166534;
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  padding: 0.75rem 0.8rem 0.9rem;
+  border-top: 1px solid #e4e4e7;
+}
+
+.kind,
+.fixLabel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  color: #27272a;
+  font-size: 0.9rem;
+}
+
+.note {
+  color: #52525b;
+  font-size: 0.85rem;
+}
+
+.select,
+.input {
+  padding: 0.35rem 0.55rem;
+  border: 1px solid #d4d4d8;
+  border-radius: 6px;
+  background-color: #ffffff;
+  color: #18181b;
+  font-size: 0.88rem;
+}
+
+.warning {
+  color: #991b1b;
+  font-size: 0.85rem;
+}
+
+.fix {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.typed {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.useBtn {
+  padding: 0.35rem 0.8rem;
+  border: 1.5px solid #27272a;
+  border-radius: 6px;
+  background-color: #ffffff;
+  color: #18181b;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.useBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.changes {
+  max-height: 24rem;
+  margin: 0;
+  padding: 0 0 0 1.6rem;
+  overflow-y: auto;
+  color: #18181b;
+  font-size: 0.85rem;
+  list-style: none;
+}
+
+/* The new value is right below the old one, so the differences are easy to see */
+.changes li {
+  display: grid;
+  grid-template-columns: 1.1rem minmax(0, 1fr);
+  padding: 0.35rem 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.changes li + li {
+  border-top: 1px solid #e4e4e7;
+}
+
+.before,
+.after {
+  grid-column: 2;
+}
+
+.before {
+  color: #71717a;
+}
+
+.arrow {
+  grid-column: 1;
+  color: #71717a;
+}
+
+.after {
+  font-weight: 600;
+}
+
+.disabled {
+  opacity: 0.5;
+}

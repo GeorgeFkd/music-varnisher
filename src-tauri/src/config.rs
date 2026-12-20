@@ -5,6 +5,7 @@
 
 use crate::types::{AppConfig, LoadedConfig};
 use music_varnisher::actions::name_shortener::default_noise_words;
+use music_varnisher::paths::write_atomically;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,26 @@ fn config_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         .config_dir()
         .map_err(|e| format!("Cannot find the config folder: {e}"))?;
     Ok(dir.join("music-varnisher").join("config.json"))
+}
+
+/// Not next to the config, as it can be deleted at any time without losing settings.
+fn default_album_cache_path(app: &tauri::AppHandle) -> Result<String, String> {
+    let dir = app
+        .path()
+        .cache_dir()
+        .map_err(|e| format!("Cannot find the cache folder: {e}"))?;
+    let path = dir.join("music-varnisher").join("album-lookups.json");
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// Unlike the cache, this can't be created again.
+fn default_official_videos_path(app: &tauri::AppHandle) -> Result<String, String> {
+    let dir = app
+        .path()
+        .data_dir()
+        .map_err(|e| format!("Cannot find the data folder: {e}"))?;
+    let path = dir.join("music-varnisher").join("official-videos.json");
+    Ok(path.to_string_lossy().into_owned())
 }
 
 /// Ok(None) if nothing has been saved yet.
@@ -30,16 +51,10 @@ fn read_config(path: &Path) -> Result<Option<AppConfig>, String> {
         .map_err(|e| format!("The config file {path:?} is not valid: {e}"))
 }
 
-/// Replaces the file in one step, so a crash can't leave a half written one behind.
 fn write_config(path: &Path, config: &AppConfig) -> Result<(), String> {
     let describe = |e: std::io::Error| format!("Cannot save the config file {path:?}: {e}");
     let text = serde_json::to_string_pretty(config).map_err(|e| e.to_string())?;
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(describe)?;
-    }
-    let temp = path.with_extension("json.tmp");
-    fs::write(&temp, text).map_err(describe)?;
-    fs::rename(&temp, path).map_err(describe)
+    write_atomically(path, &text).map_err(describe)
 }
 
 /// An unreadable file is reported inside the result, as the path is still worth showing.
@@ -50,11 +65,25 @@ pub fn load_config(app: tauri::AppHandle) -> Result<LoadedConfig, String> {
         Ok(config) => (config, None),
         Err(e) => (None, Some(e)),
     };
+    let album_cache_file = match &config {
+        Some(config) if !config.album_cache_file.trim().is_empty() => {
+            config.album_cache_file.clone()
+        }
+        _ => default_album_cache_path(&app)?,
+    };
+    let official_videos_file = match &config {
+        Some(config) if !config.official_videos_file.trim().is_empty() => {
+            config.official_videos_file.clone()
+        }
+        _ => default_official_videos_path(&app)?,
+    };
     Ok(LoadedConfig {
         path: path.to_string_lossy().into_owned(),
         config,
         error,
         default_noise_words: default_noise_words(),
+        album_cache_file,
+        official_videos_file,
     })
 }
 
@@ -84,6 +113,12 @@ mod tests {
         let path = temp_config_path("roundtrip");
         let mut config = AppConfig {
             source_folder: "/music".to_owned(),
+            repair_library_folder: "/old".to_owned(),
+            repair_destination_folder: String::new(),
+            repair_uniform_names: false,
+            repair_in_place: false,
+            album_cache_file: String::new(),
+            official_videos_file: String::new(),
             global: GlobalSettings {
                 destination_folder: "/organized".to_owned(),
                 plugins: vec![PluginConfig {
@@ -100,6 +135,7 @@ mod tests {
 
         let loaded = read_config(&path).unwrap().unwrap();
         assert_eq!(loaded.source_folder, "/music");
+        assert_eq!(loaded.repair_library_folder, "/old");
         assert_eq!(loaded.global.destination_folder, "/organized");
         assert!(loaded.global.plugins[0].enabled);
         assert_eq!(loaded.global.noise_words, ["karaoke"]);

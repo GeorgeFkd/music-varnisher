@@ -10,16 +10,8 @@
   gap: 0.6rem;
 }
 
-.configPath {
-  margin-top: 0.5rem;
-  padding: 0.5rem 0.65rem;
-  border-radius: 6px;
-  background-color: #f4f4f5;
-  color: #18181b;
-  font-family: var(--mono);
-  font-size: 0.85rem;
-  overflow-wrap: anywhere;
-  user-select: text;
+.modalNote {
+  margin-top: 1rem;
 }
 
 .nestedAction {

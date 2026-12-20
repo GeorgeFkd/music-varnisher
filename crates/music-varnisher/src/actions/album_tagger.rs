@@ -15,10 +15,10 @@ use crate::{
 
 /// Why no single value could be chosen for a tag.
 #[derive(Debug)]
-struct Unresolved {
+pub(crate) struct Unresolved {
     message: String,
     /// The values to choose from, empty unless the files disagree.
-    conflicting_names: Vec<String>,
+    pub(crate) conflicting_names: Vec<String>,
 }
 
 impl std::error::Error for Unresolved {}
@@ -48,11 +48,18 @@ fn find_common_tag(
     get: impl Fn(&Path) -> Result<String, ErrorType>,
     label: &str,
 ) -> Result<Option<String>, Unresolved> {
-    let values: BTreeSet<String> = files
-        .iter()
-        .filter_map(|entry| get(&entry.path()).ok())
-        .filter(|value| !value.trim().is_empty())
-        .collect();
+    common_value(
+        files.iter().filter_map(|entry| get(&entry.path()).ok()),
+        label,
+    )
+}
+
+/// The same as `find_common_tag`, for values that were already read.
+pub(crate) fn common_value(
+    values: impl Iterator<Item = String>,
+    label: &str,
+) -> Result<Option<String>, Unresolved> {
+    let values: BTreeSet<String> = values.filter(|value| !value.trim().is_empty()).collect();
 
     if values.len() > 1 {
         // A tag with multiple values has them separated with a null character
@@ -86,7 +93,7 @@ fn write_tag_to_all(
 }
 
 /// The tracks that have a title, in album order so the same folder is always searched the same way.
-fn get_track_queries(files: &[DirEntry]) -> Vec<TrackQuery> {
+pub fn get_track_queries(files: &[DirEntry]) -> Vec<TrackQuery> {
     let mut paths: Vec<_> = files.iter().map(DirEntry::path).collect();
     paths.sort_by_cached_key(|path| {
         let number = get_track_number(path).unwrap_or(u16::MAX);

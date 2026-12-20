@@ -15,6 +15,61 @@ fn write_tag(tag: &Tag, file: &Path) -> Result<(), ErrorType> {
     Ok(())
 }
 
+pub struct TrackTags {
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub title: Option<String>,
+    pub number: Option<TrackNumber>,
+}
+
+/// Reads the file only once. No tag at all is fine, an error means that it is broken.
+pub fn read_track_tags(file: &Path) -> Result<TrackTags, ErrorType> {
+    let tag = match Tag::read_from_path(file) {
+        Ok(tag) => tag,
+        Err(e) if matches!(e.kind, id3::ErrorKind::NoTag) => Tag::new(),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(TrackTags {
+        artist: tag.artist().map(str::to_owned),
+        album: tag.album().map(str::to_owned),
+        title: tag.title().map(str::to_owned),
+        number: tag.track().and_then(|n| TrackNumber::try_from(n).ok()),
+    })
+}
+
+/// New values for the tags of a file. `None` keeps the current one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TagChanges {
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub title: Option<String>,
+    pub number: Option<TrackNumber>,
+}
+
+impl TagChanges {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Writes the file only once, so a failure can't leave it with half of the changes.
+pub fn write_tag_changes(file: &Path, changes: &TagChanges) -> Result<(), ErrorType> {
+    let mut tag = read_tag_or_new(file);
+    if let Some(artist) = &changes.artist {
+        tag.set_artist(artist);
+    }
+    if let Some(album) = &changes.album {
+        tag.set_album(album);
+    }
+    if let Some(title) = &changes.title {
+        tag.set_title(title);
+    }
+    if let Some(number) = changes.number {
+        tag.set_track(number.into());
+    }
+    write_tag(&tag, file)
+}
+
 pub fn get_id3_album_name_from(file: &Path) -> Result<String, ErrorType> {
     let tag = Tag::read_from_path(file)?;
     tag.album()

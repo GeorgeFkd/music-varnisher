@@ -1,14 +1,20 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  InPlaceResult,
+  AlbumLookup,
   AppConfig,
   CalculatePlanRequest,
   ExecutePlanRequest,
   FolderOverride,
+  FolderReport,
   FolderScan,
   GlobalSettings,
+  LibraryCheck,
   LoadedConfig,
   Plan,
   PlannedTrack,
+  RepairDecisions,
+  RepairResult,
 } from "../types/musicVarnisher.ts";
 
 export type { FolderScan };
@@ -56,13 +62,88 @@ export async function executePlan(
   sourceFolder: string,
   global: GlobalSettings,
   overrides: Record<string, FolderOverride>,
-  plan: Plan
+  plan: Plan,
+  officialVideosFile: string
 ): Promise<string> {
   const req: ExecutePlanRequest = {
     sourceFolder,
     global,
     overrides,
     plan,
+    officialVideosFile,
   };
   return invoke<string>("execute_plan", { req });
+}
+
+export function checkLibrary(
+  libraryFolder: string,
+  noiseWords: string[],
+  uniformNames: boolean,
+  decisions: Record<string, RepairDecisions>
+): Promise<LibraryCheck> {
+  return invoke<LibraryCheck>("check_library", {
+    req: { libraryFolder, noiseWords, uniformNames, decisions },
+  });
+}
+
+export function checkLibraryFolder(
+  libraryFolder: string,
+  folder: string,
+  noiseWords: string[],
+  uniformNames: boolean,
+  decisions: RepairDecisions
+): Promise<FolderReport> {
+  return invoke<FolderReport>("check_library_folder", {
+    req: { libraryFolder, folder, noiseWords, uniformNames, decisions },
+  });
+}
+
+export function createRepairedCopy(
+  libraryFolder: string,
+  destinationFolder: string,
+  noiseWords: string[],
+  uniformNames: boolean,
+  decisions: Record<string, RepairDecisions>,
+  officialVideosFile: string
+): Promise<RepairResult> {
+  return invoke<RepairResult>("create_repaired_copy", {
+    req: {
+      libraryFolder,
+      destinationFolder,
+      noiseWords,
+      uniformNames,
+      decisions,
+      officialVideosFile,
+    },
+  });
+}
+
+export function lookUpAlbum(
+  parentFolder: string,
+  folder: string,
+  cacheFile: string
+): Promise<AlbumLookup> {
+  return invoke<AlbumLookup>("look_up_album", {
+    req: { parentFolder, folder, cacheFile },
+  });
+}
+
+/** Changes the library itself. */
+export function repairInPlace(
+  libraryFolder: string,
+  noiseWords: string[],
+  uniformNames: boolean,
+  decisions: Record<string, RepairDecisions>,
+  officialVideosFile: string
+): Promise<InPlaceResult> {
+  return invoke<InPlaceResult>("repair_in_place", {
+    req: {
+      libraryFolder,
+      destinationFolder: "",
+      noiseWords,
+      uniformNames,
+      decisions,
+      officialVideosFile,
+    },
+  });
 }
