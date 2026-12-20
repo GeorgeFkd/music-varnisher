@@ -1,11 +1,14 @@
 import { useMemo } from "react";
 import type {
+  CoverChoice,
+  CoverOption,
   FolderOverride,
   FolderScan,
   Plan,
   PlannedTrack,
 } from "../types/musicVarnisher.ts";
-import type { LookupState } from "../hooks/useAlbumLookups";
+import { lookupState, type LookupStates } from "../hooks/useAlbumLookups";
+import { CoverChoices } from "./CoverChoices";
 import { LookupNote } from "./LookupNote";
 import { NameChoices } from "./NameChoices";
 import styles from "./SubfoldersSection.module.css";
@@ -15,12 +18,17 @@ export interface SubfoldersSectionProps {
   overrides: Record<string, FolderOverride>;
   plan: Plan | null;
   baseline: Plan | null;
-  lookupStates: Record<string, LookupState>;
+  lookupStates: LookupStates;
   defaultDestination: string;
   onUpdateField: (
     folderId: string,
     field: "album" | "artist",
     value: string
+  ) => void;
+  onChooseCover: (
+    folderId: string,
+    choice: CoverChoice,
+    option: CoverOption | null
   ) => void;
   onUpdateDestination: (
     folderId: string,
@@ -44,6 +52,7 @@ export function SubfoldersSection({
   lookupStates,
   defaultDestination,
   onUpdateField,
+  onChooseCover,
   onUpdateDestination,
   onUpdateTrack,
   reviewGroup,
@@ -167,7 +176,8 @@ export function SubfoldersSection({
                     )}
                     <LookupNote
                       className={styles.info}
-                      state={lookupStates[folder.id]}
+                      kind="album"
+                      state={lookupState(lookupStates, "album", folder.id)}
                     />
 
                     {sub?.needsReview && sub.warnings.length > 0 && (
@@ -240,6 +250,25 @@ export function SubfoldersSection({
                         />
                       </label>
                     </div>
+
+                    {sub?.cover && sub.cover.state !== "same" && (
+                      <div className={styles.cover}>
+                        <span className={styles.coverTitle}>Cover</span>
+                        <LookupNote
+                          className={styles.info}
+                          kind="cover"
+                          state={lookupState(lookupStates, "cover", folder.id)}
+                        />
+                        <CoverChoices
+                          parentFolder={plan?.sourceFolder ?? ""}
+                          folder={folder.name}
+                          report={sub.cover}
+                          onChoose={(choice, option) =>
+                            onChooseCover(folder.id, choice, option)
+                          }
+                        />
+                      </div>
+                    )}
 
                     {inReviewGroup && (
                       <div className={styles.reviewActions}>

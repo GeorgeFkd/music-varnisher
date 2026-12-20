@@ -50,6 +50,7 @@ export function LibraryPage({ mv }: LibraryPageProps) {
         plan={mv.plan}
         defaultDestination={mv.global.destinationFolder}
         onUpdateField={mv.setSubfolderOverrideField}
+        onChooseCover={mv.setSubfolderCover}
         onUpdateDestination={mv.setSubfolderDestinationOverride}
         onUpdateTrack={mv.updatePlannedTrack}
         baseline={mv.baseline}

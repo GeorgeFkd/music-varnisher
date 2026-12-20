@@ -1,5 +1,7 @@
+use music_varnisher::actions::cover_art::{CoverChoice, CoverOption, CoverReport};
 use music_varnisher::actions::library_repair::{FolderReport, RepairDecisions};
 use music_varnisher::actions::name_shortener::default_noise_words;
+use music_varnisher::backend::cover::CoverRef;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -74,6 +76,7 @@ pub struct FolderOverride {
     pub pinned_album: bool,
     #[serde(default)]
     pub pinned_artist: bool,
+    pub cover: Option<CoverChoice>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -138,6 +141,8 @@ pub struct PlannedSubfolder {
     /// No album tag in any file, so the UI should look the album up online
     #[serde(default)]
     pub needs_lookup: bool,
+    /// `None` if covers are not handled
+    pub cover: Option<CoverReport>,
 }
 
 /// Calculated, UI-editable execution plan produced by `calculate_plan`
@@ -284,4 +289,30 @@ pub struct AlbumLookup {
     /// The service can't be reached, so trying other albums is pointless for now
     pub service_failed: bool,
     pub cache_problem: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverLookupRequest {
+    pub artist: String,
+    pub album: String,
+    /// Covers are kept in a folder next to it
+    pub cache_file: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverLookup {
+    pub cover: Option<CoverOption>,
+    /// Why no cover was found
+    pub message: Option<String>,
+    pub service_failed: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadCoverRequest {
+    pub parent_folder: String,
+    pub folder: String,
+    pub cover: CoverRef,
 }

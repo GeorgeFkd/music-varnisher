@@ -1,10 +1,13 @@
-//! Looks up one album online. The UI asks for them one by one in the background,
+//! Looks up one album or cover online. The UI asks for them one by one in the background,
 //! so it can show the results as they arrive and stop at any time.
 
-use crate::types::{AlbumLookup, AlbumLookupRequest};
+use crate::types::{AlbumLookup, AlbumLookupRequest, CoverLookup, CoverLookupRequest};
 use music_varnisher::actions::album_tagger::get_track_queries;
+use music_varnisher::actions::cover_art::option_from_image;
 use music_varnisher::backend::album_cache::find_album_cached;
 use music_varnisher::backend::album_lookup::{LookupError, MusicCatalog};
+use music_varnisher::backend::cover::CoverSource;
+use music_varnisher::backend::cover_lookup::find_cover_cached;
 use music_varnisher::backend::musicbrainz::MusicBrainz;
 use music_varnisher::paths::{expand_tilde, get_only_audio_files, is_plain_name};
 
@@ -41,4 +44,29 @@ fn look_up_album_impl(
         service_failed,
         cache_problem: result.cache_problem,
     })
+}
+
+#[tauri::command]
+pub async fn look_up_cover(req: CoverLookupRequest) -> Result<CoverLookup, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cache_dir = expand_tilde(&req.cache_file).with_file_name("covers");
+        let found = find_cover_cached(&MusicBrainz, &cache_dir, &req.artist, &req.album);
+        let service_failed = matches!(found, Err(LookupError::Catalog(_)));
+        let cover = found.map_err(|e| e.to_string()).and_then(|path| {
+            let mut cover = option_from_image(&path)?;
+            cover.source = CoverSource::Download { path };
+            Ok(cover)
+        });
+        let (cover, message) = match cover {
+            Ok(cover) => (Some(cover), None),
+            Err(e) => (None, Some(e)),
+        };
+        CoverLookup {
+            cover,
+            message,
+            service_failed,
+        }
+    })
+    .await
+    .map_err(|e| format!("Cover lookup failed: {e}"))
 }

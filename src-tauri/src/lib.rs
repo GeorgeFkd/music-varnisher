@@ -1,5 +1,6 @@
 pub mod commands;
 pub mod config;
+pub mod covers;
 pub mod lookup;
 pub mod repair;
 pub mod types;
@@ -24,6 +25,9 @@ pub fn run() {
             commands::remove_artist_from_tracks,
             commands::execute_plan,
             lookup::look_up_album,
+            lookup::look_up_cover,
+            covers::load_cover,
+            covers::inspect_image,
             repair::check_library,
             repair::check_library_folder,
             repair::create_repaired_copy,

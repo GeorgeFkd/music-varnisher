@@ -17,7 +17,7 @@ import type {
   RepairResult,
 } from "../types/musicVarnisher.ts";
 import { useAlbumLookups } from "./useAlbumLookups.ts";
-import type { MusicVarnisher } from "./useMusicVarnisher.ts";
+import { isPluginOn, type MusicVarnisher } from "./useMusicVarnisher.ts";
 
 /** "fine": nothing to do, "ready": all fixes are obvious or decided, "choice": one is undecided */
 export type FolderState = "fine" | "ready" | "choice";
@@ -42,6 +42,8 @@ const NO_DECISIONS: RepairDecisions = {
   album: null,
   numbering: null,
   onlineAlbum: null,
+  cover: null,
+  onlineCover: null,
   skipped: [],
 };
 
@@ -73,6 +75,8 @@ export function useLibraryRepair(mv: MusicVarnisher) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   // Only the answer to the last decision of a folder counts
   const latestRequest = useRef<Record<string, number>>({});
+  // The names that covers were already searched with
+  const searchedCovers = useRef<Record<string, string>>({});
 
   useEffect(() => {
     const unlisten = listen<ExecuteProgress>("repair-progress", (event) => {
@@ -98,11 +102,33 @@ export function useLibraryRepair(mv: MusicVarnisher) {
   function clearCheck() {
     lookups.reset();
     latestRequest.current = {};
+    searchedCovers.current = {};
     updateCheck(null);
     updateFolders(() => []);
     setResult(null);
     setInPlaceResult(null);
     setErrorMessage(null);
+  }
+
+  /** Looks for the covers of albums that have none, once for every name. */
+  function findMissingCovers(reports: { name: string; report: FolderReport }[]) {
+    if (
+      !isPluginOn(mv.global, "cover_art") ||
+      !isPluginOn(mv.global, "cover_lookup")
+    ) {
+      return;
+    }
+    const albums = [];
+    for (const { name, report } of reports) {
+      const key = JSON.stringify(report.coverQuery);
+      if (!report.coverQuery || searchedCovers.current[name] === key) continue;
+      searchedCovers.current[name] = key;
+      albums.push({ id: name, ...report.coverQuery });
+    }
+    lookups.findCovers(
+      albums,
+      (name, cover) => void recheck(name, { onlineCover: cover })
+    );
   }
 
   async function pickLibrary() {
@@ -156,17 +182,16 @@ export function useLibraryRepair(mv: MusicVarnisher) {
         totalBytes: found.totalBytes,
       });
 
-      const isLookupEnabled = mv.global.plugins.some(
-        (p) => p.name === "album_lookup" && p.enabled
-      );
       // Not awaited, so the problems can be solved in the meantime
-      void lookups.start(
+      lookups.findAlbums(
         libraryFolder,
         latestFolders.current
-          .filter((f) => isLookupEnabled && f.report.isAlbumMissing)
-          .map((f) => ({ id: f.name, folder: f.name })),
+          .filter((f) => f.report.isAlbumMissing)
+          .filter(() => isPluginOn(mv.global, "album_lookup"))
+          .map(({ name }) => ({ id: name, name })),
         (name, album) => void recheck(name, { onlineAlbum: album })
       );
+      findMissingCovers(latestFolders.current);
     } catch (err) {
       setErrorMessage(String(err));
     } finally {
@@ -219,7 +244,14 @@ export function useLibraryRepair(mv: MusicVarnisher) {
 
   function decide(name: string, patch: Partial<RepairDecisions>) {
     if (!check) return;
-    if (patch.album || patch.kind === "playlist") lookups.skip(name);
+    if (patch.album || patch.kind === "playlist") lookups.skip("album", name);
+    if (patch.cover || patch.kind === "playlist") lookups.skip("cover", name);
+    if (patch.album || patch.artist) {
+      // It was searched with the old names
+      lookups.skip("cover", name);
+      patch = { ...patch, onlineCover: null };
+      delete searchedCovers.current[name];
+    }
     setResult(null);
     setErrorMessage(null);
     void recheck(name, patch);
@@ -249,6 +281,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
         updateFolders((prev) =>
           prev.map((f) => (f.name === name ? { ...f, report } : f))
         );
+        if (!decisions.cover) findMissingCovers([{ name, report }]);
       }
     } catch (err) {
       setErrorMessage(String(err));

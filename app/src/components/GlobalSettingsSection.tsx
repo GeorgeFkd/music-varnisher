@@ -135,7 +135,22 @@ export function GlobalSettingsSection({
                 <span>Cover art handling</span>
               </label>
               <span className={styles.helperNote}>
-                (cover.jpg and all tracks having the same img)
+                (all tracks of an album get the same cover)
+              </span>
+            </div>
+
+            <div className={`${styles.actionWithNote} ${styles.nestedAction}`}>
+              <label className={styles.checkboxLabel}>
+                <input
+                  type="checkbox"
+                  checked={isPluginEnabled("cover_lookup", false)}
+                  disabled={!isPluginEnabled("cover_art", true)}
+                  onChange={() => onTogglePlugin("cover_lookup")}
+                />
+                <span>Download missing covers</span>
+              </label>
+              <span className={styles.helperNote}>
+                (sends artist and album names to MusicBrainz, in the background)
               </span>
             </div>
           </div>

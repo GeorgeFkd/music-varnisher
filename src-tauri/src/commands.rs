@@ -1,17 +1,21 @@
 use crate::types::{self, CalculatePlanRequest};
 use music_varnisher::actions::album_tagger::{AlbumTagger, ArtistTagger};
+use music_varnisher::actions::cover_art::{CoverReport, check_covers};
 use music_varnisher::actions::name_shortener::{NameShortener, clean_title, remove_artist};
 use music_varnisher::actions::{TrackSorter, numbered_name};
-use music_varnisher::backend::id3_wrapper::{TrackNumber, get_title_from};
+use music_varnisher::backend::cover::{Cover, load_cover};
+use music_varnisher::backend::id3_wrapper::{
+    TagChanges, TrackNumber, get_title_from, read_track_tags, write_tag_changes,
+};
 use music_varnisher::backend::scanner::{FolderScan, scan};
 use music_varnisher::backend::video_list::{OfficialVideo, update_video_list};
 use music_varnisher::ids::*;
 use music_varnisher::paths::*;
-use music_varnisher::{TrackTags, tag_copy};
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fs::{self, DirEntry};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tauri::Emitter;
 use types::*;
 
@@ -86,7 +90,7 @@ fn plugin_enabled(req: &[PluginConfig], name: &str) -> bool {
 struct CopyJob {
     source: PathBuf,
     target: PathBuf,
-    tags: TrackTags,
+    tags: TagChanges,
 }
 
 fn choose_pinned_album_or_recalculate(
@@ -163,6 +167,27 @@ fn finish_name(sort: bool, track_number: u32, name: &str) -> String {
     } else {
         name.to_owned()
     }
+}
+
+fn plan_cover(
+    dir: &Path,
+    entries: &[DirEntry],
+    ovr: Option<&FolderOverride>,
+) -> Option<CoverReport> {
+    let mut tracks: Vec<_> = entries
+        .iter()
+        .filter_map(|entry| {
+            let tags = read_track_tags(&entry.path()).ok()?;
+            Some((entry.file_name().to_string_lossy().into_owned(), tags.cover))
+        })
+        .collect();
+    tracks.sort_by(|a, b| a.0.cmp(&b.0));
+    let covers: Vec<_> = tracks
+        .iter()
+        .map(|(name, cover)| (name.as_str(), cover.as_ref()))
+        .collect();
+    let choice = ovr.and_then(|o| o.cover.as_ref());
+    check_covers(dir, &covers, false, choice, None).ok()
 }
 
 ///Album Tagging -> Cover Art fill in(cover.jpg for now) -> Name Shortener -> Track Sorting
@@ -257,9 +282,8 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
 
                 let target_name = shortened.get(&source_file).unwrap_or(&source_file).clone();
                 let formatted_track_path = format!(
-                    "{}/{}/{}",
-                    safe_component(&artist, "Unknown Artist"),
-                    safe_component(&album, "Unknown Album"),
+                    "{}/{}",
+                    target_folder(&folder_name).display(),
                     finish_name(sort_enabled, track_number, &target_name)
                 );
                 PlannedTrack {
@@ -287,7 +311,13 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
         && !conflicts
             .iter()
             .any(|c| matches!(c.field, ConflictField::Album));
-    let needs_review = !warnings.is_empty() || !conflicts.is_empty() || missing_metadata;
+    let cover = plugin_enabled(&req.global.plugins, "cover_art")
+        .then(|| plan_cover(dir, &entries, ovr))
+        .flatten();
+    let needs_review = !warnings.is_empty()
+        || !conflicts.is_empty()
+        || missing_metadata
+        || cover.as_ref().is_some_and(|c| c.needs_choice);
     let prompt = warnings.first().cloned();
 
     Some(PlannedSubfolder {
@@ -302,7 +332,14 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
         warnings,
         conflicts,
         needs_lookup,
+        cover,
     })
+}
+
+/// Where the tracks of a folder go, inside the destination. Folders keep their names for now,
+/// the only place to change for something like `{Artist}/{Album}`.
+fn target_folder(folder_name: &str) -> PathBuf {
+    PathBuf::from(folder_name)
 }
 
 pub fn calculate_plan_impl(req: CalculatePlanRequest) -> Result<Plan, String> {
@@ -341,6 +378,7 @@ pub fn execute_plan_impl(
     }
     let library_root = resolve_path(library).map_err(|e| e.to_string())?;
     let write_album_tags = plugin_enabled(&req.global.plugins, "album_tagging");
+    let write_covers = plugin_enabled(&req.global.plugins, "cover_art");
 
     // Pass 1: validate everything. Nothing is written until all of it passes.
     let mut jobs: Vec<CopyJob> = Vec::new();
@@ -364,9 +402,16 @@ pub fn execute_plan_impl(
         if !is_plain_name(&sub.name) {
             return Err(format!("Invalid subfolder name: {:?}", sub.name));
         }
-        let album_dir = destination
-            .join(safe_component(&sub.artist, "Unknown Artist"))
-            .join(safe_component(&sub.album, "Unknown Album"));
+        let chosen_cover = sub.cover.as_ref().and_then(|c| c.chosen.as_ref());
+        let cover: Option<Arc<Cover>> = match chosen_cover.filter(|_| write_covers) {
+            Some(chosen) => {
+                let cover = load_cover(&library.join(&sub.name), chosen)
+                    .map_err(|e| format!("The cover for {:?} can't be used: {e}", sub.name))?;
+                Some(Arc::new(cover))
+            }
+            None => None,
+        };
+        let album_dir = destination.join(target_folder(&sub.name));
 
         for track in sub.tracks.iter().filter(|t| t.included) {
             if !is_plain_name(&track.source_file) {
@@ -412,12 +457,13 @@ pub fn execute_plan_impl(
             jobs.push(CopyJob {
                 source,
                 target,
-                tags: TrackTags {
+                tags: TagChanges {
                     album: (write_album_tags && !sub.album.is_empty()).then(|| sub.album.clone()),
                     artist: (write_album_tags && !sub.artist.is_empty())
                         .then(|| sub.artist.clone()),
-                    track_number,
-                    title: track.title.clone(),
+                    number: Some(track_number),
+                    title: Some(track.title.clone()),
+                    cover: cover.clone(),
                 },
             });
         }
@@ -465,7 +511,7 @@ pub fn execute_plan_impl(
         fs::copy(&job.source, &job.target)
             .map_err(|e| format!("Copying {:?} failed: {e}", job.source))?;
 
-        if let Err(e) = tag_copy(&job.target, &job.tags) {
+        if let Err(e) = write_tag_changes(&job.target, &job.tags) {
             let _ = fs::remove_file(&job.target);
             return Err(format!("Tagging {:?} failed: {e}", job.target));
         }
@@ -568,7 +614,7 @@ mod tests {
     fn known_artist_and_noise_are_removed_without_a_review() {
         let root = std::env::temp_dir().join(format!("varnisher-names-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let dir = root.join("Hypnotize");
+        let dir = root.join("SOAD rip");
         fs::create_dir_all(&dir).unwrap();
         let name = "System Of A Down - Hypnotize (Official HD Video)";
         let file = dir.join(format!("{name}.mp3"));
@@ -603,7 +649,7 @@ mod tests {
         assert_eq!(sub.tracks[0].title, "Hypnotize");
         assert_eq!(
             sub.tracks[0].target_relative_path,
-            "System Of A Down/Hypnotize/T001-Hypnotize.mp3"
+            "SOAD rip/T001-Hypnotize.mp3"
         );
 
         // What the user typed wins over the cleanup
@@ -659,6 +705,74 @@ mod tests {
             ["Without"]
         );
         assert!(needing_lookup(&["album_tagging"]).is_empty());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn importing_gives_all_tracks_the_chosen_cover() {
+        use music_varnisher::backend::cover::test_image;
+        use music_varnisher::backend::id3_wrapper::read_cover_data;
+        let root = std::env::temp_dir().join(format!("varnisher-covers-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("library/Folder");
+        fs::create_dir_all(&dir).unwrap();
+        for name in ["A.mp3", "B.mp3"] {
+            let file = dir.join(name);
+            fs::write(&file, b"audio").unwrap();
+            set_artist_to(&file, "Band").unwrap();
+            set_id3_album_name_to(&file, "Album").unwrap();
+        }
+        fs::write(dir.join("cover.jpg"), test_image(4)).unwrap();
+        let global = GlobalSettings {
+            destination_folder: root.join("out").to_string_lossy().into_owned(),
+            plugins: ["album_tagging", "track_sorting", "cover_art"]
+                .map(|name| PluginConfig {
+                    name: name.to_owned(),
+                    enabled: true,
+                    options: vec![],
+                })
+                .to_vec(),
+            noise_words: vec![],
+        };
+        let execute = || {
+            let plan = calculate_plan_impl(CalculatePlanRequest {
+                source_folder: root.join("library"),
+                global: global.clone(),
+                overrides: HashMap::new(),
+                existing_plan: None,
+            })
+            .unwrap();
+            move |global: &GlobalSettings| {
+                execute_plan_impl(
+                    ExecutePlanRequest {
+                        source_folder: plan.source_folder.clone(),
+                        global: global.clone(),
+                        overrides: HashMap::new(),
+                        plan: plan.clone(),
+                        official_videos_file: String::new(),
+                    },
+                    |_| {},
+                )
+            }
+        };
+
+        let run = execute();
+        fs::write(dir.join("cover.jpg"), test_image(5)).unwrap();
+        assert!(run(&global).is_err(), "not the image that was shown");
+        assert!(!root.join("out").exists());
+
+        execute()(&global).unwrap();
+        let album = root.join("out/Folder");
+        let copies: Vec<PathBuf> = fs::read_dir(&album)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(copies.len(), 2, "no image file is written");
+        for copy in copies {
+            assert_eq!(read_cover_data(&copy).unwrap(), Some(test_image(5)));
+            assert!(fs::read(&copy).unwrap().ends_with(b"audio"));
+        }
+        assert_eq!(read_cover_data(&dir.join("A.mp3")).unwrap(), None);
         fs::remove_dir_all(&root).unwrap();
     }
 

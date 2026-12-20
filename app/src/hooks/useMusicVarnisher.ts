@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -15,7 +15,10 @@ import type {
   ExecuteProgress,
   FolderOverride,
   GlobalSettings,
+  CoverChoice,
+  CoverOption,
   Plan,
+  PlannedSubfolder,
   PlannedTrack,
 } from "../types/musicVarnisher.ts";
 
@@ -27,6 +30,7 @@ const INITIAL_GLOBAL: GlobalSettings = {
     { name: "track_sorting", enabled: true, options: [] },
     { name: "volume_normalisation", enabled: false, options: [] },
     { name: "cover_art", enabled: true, options: ["cover.jpg", "unify_tracks"] },
+    { name: "cover_lookup", enabled: false, options: [] },
     { name: "name_shortening", enabled: true, options: [] }
   ],
   // The defaults come from the backend, together with the saved settings
@@ -43,21 +47,73 @@ function withDefaults(saved: GlobalSettings): GlobalSettings {
   };
 }
 
-/** Fills in an album that was found online, unless there is one by now. */
-function withFoundAlbum(
+export function isPluginOn(global: GlobalSettings, name: string): boolean {
+  return global.plugins.some((p) => p.name === name && p.enabled);
+}
+
+function needsReview(sub: PlannedSubfolder): boolean {
+  return (
+    !sub.album.trim() || !sub.artist.trim() || Boolean(sub.cover?.needsChoice)
+  );
+}
+
+/** Replaces one folder of the plan, and works out if it still needs a review. */
+function withSubfolder(
   plan: Plan | null,
   folderId: string,
-  album: string
+  change: (sub: PlannedSubfolder) => PlannedSubfolder
 ): Plan | null {
   const sub = plan?.subfolders[folderId];
-  if (!plan || !sub || sub.album.trim()) return plan;
+  if (!plan || !sub) return plan;
+  const changed = change(sub);
+  if (changed === sub) return plan;
   return {
     ...plan,
     subfolders: {
       ...plan.subfolders,
-      [folderId]: { ...sub, album, needsReview: !sub.artist.trim() },
+      [folderId]: { ...changed, needsReview: needsReview(changed) },
     },
   };
+}
+
+/** Uses a cover that was found online, unless the user chose one by now. */
+function withFoundCover(
+  sub: PlannedSubfolder,
+  option: CoverOption
+): PlannedSubfolder {
+  if (sub.cover?.state !== "missing" || sub.cover.chosen) return sub;
+  const { id, source } = option;
+  return {
+    ...sub,
+    cover: { ...sub.cover, options: [option], chosen: { id, source } },
+  };
+}
+
+function withChosenCover(
+  sub: PlannedSubfolder,
+  choice: CoverChoice,
+  option: CoverOption | null
+): PlannedSubfolder {
+  if (!sub.cover) return sub;
+  const { options } = sub.cover;
+  const isNew = option && !options.some((o) => o.id === option.id);
+  return {
+    ...sub,
+    cover: {
+      ...sub.cover,
+      options: isNew ? [...options, option] : options,
+      chosen:
+        choice.kind === "use" ? { id: choice.id, source: choice.source } : null,
+      isKept: choice.kind === "keep",
+      needsChoice: false,
+      problem: null,
+    },
+  };
+}
+
+/** Fills in an album that was found online, unless there is one by now. */
+function withFoundAlbum(sub: PlannedSubfolder, album: string): PlannedSubfolder {
+  return sub.album.trim() ? sub : { ...sub, album };
 }
 
 function createDefaultOverride(): FolderOverride {
@@ -68,6 +124,7 @@ function createDefaultOverride(): FolderOverride {
     artist: null,
     pinnedAlbum: false,
     pinnedArtist: false,
+    cover: null,
   };
 }
 
@@ -91,6 +148,11 @@ export function useMusicVarnisher() {
     Record<string, { before: PlannedTrack; after: PlannedTrack }[]>
   >({});
   const [baseline, setBaseline] = useState<Plan | null>(null);
+  // For lookups, which finish long after they were started
+  const latestPlan = useRef<Plan | null>(null);
+  useEffect(() => {
+    latestPlan.current = plan;
+  }, [plan]);
 
   const [repairLibraryFolder, setRepairLibraryFolder] = useState<string>("");
   const [repairDestinationFolder, setRepairDestinationFolder] =
@@ -255,7 +317,9 @@ export function useMusicVarnisher() {
     field: "album" | "artist",
     value: string
   ) {
-    if (field === "album") lookups.skip(folderId);
+    if (field === "album") lookups.skip("album", folderId);
+    lookups.skip("cover", folderId);
+    const isCoverChosen = Boolean(overrides[folderId]?.cover);
     setOverrides((prev) => {
       const current = prev[folderId] ?? createDefaultOverride();
       return {
@@ -268,27 +332,53 @@ export function useMusicVarnisher() {
       };
     });
 
-    setPlan((prev) => {
-      if (!prev || !prev.subfolders[folderId]) return prev;
-      const sub = prev.subfolders[folderId];
-      const nextAlbum = field === "album" ? value : sub.album;
-      const nextArtist = field === "artist" ? value : sub.artist;
-      const stillNeedsReview =
-        nextAlbum.trim().length === 0 || nextArtist.trim().length === 0;
+    setPlan((prev) =>
+      withSubfolder(prev, folderId, (sub) => {
+        const next = { ...sub, [field]: value };
+        // A cover that was found online belongs to the name it was searched with
+        if (next.cover?.state === "missing" && !isCoverChosen) {
+          next.cover = { ...next.cover, options: [], chosen: null };
+        }
+        return { ...next, prompt: needsReview(next) ? sub.prompt : null };
+      })
+    );
+  }
 
-      return {
-        ...prev,
-        subfolders: {
-          ...prev.subfolders,
-          [folderId]: {
-            ...sub,
-            [field]: value,
-            needsReview: stillNeedsReview,
-            prompt: stillNeedsReview ? sub.prompt : null,
-          },
-        },
-      };
-    });
+  function setSubfolderCover(
+    folderId: string,
+    choice: CoverChoice,
+    option: CoverOption | null
+  ) {
+    lookups.skip("cover", folderId);
+    setOverrides((prev) => ({
+      ...prev,
+      [folderId]: {
+        ...(prev[folderId] ?? createDefaultOverride()),
+        cover: choice,
+      },
+    }));
+    setPlan((prev) =>
+      withSubfolder(prev, folderId, (sub) =>
+        withChosenCover(sub, choice, option)
+      )
+    );
+  }
+
+  /** Looks for the covers of folders that have none, once their names are known. */
+  function findMissingCovers(subfolders: PlannedSubfolder[]) {
+    if (!isPluginOn(global, "cover_art") || !isPluginOn(global, "cover_lookup")) {
+      return;
+    }
+    lookups.findCovers(
+      subfolders
+        .filter((s) => s.cover?.state === "missing" && !s.cover.chosen)
+        .filter((s) => s.artist.trim() && s.album.trim())
+        .map(({ id, artist, album }) => ({ id, artist, album })),
+      (id, option) =>
+        setPlan((prev) =>
+          withSubfolder(prev, id, (sub) => withFoundCover(sub, option))
+        )
+    );
   }
 
   function setSubfolderDestinationOverride(
@@ -360,18 +450,23 @@ export function useMusicVarnisher() {
         "Plan calculated. Review or edit fields inline before clicking Execute."
       );
       // Not awaited, so the plan can be reviewed in the meantime
-      void lookups.start(
+      const subfolders = Object.values(nextPlan.subfolders).sort((a, b) =>
+        a.name.localeCompare(b.name)
+      );
+      lookups.findAlbums(
         sourceFolder,
-        Object.values(nextPlan.subfolders)
-          .filter((s) => s.needsLookup)
-          .map((s) => ({ id: s.id, folder: s.name }))
-          .sort((a, b) => a.folder.localeCompare(b.folder)),
+        subfolders.filter((s) => s.needsLookup),
         (id, album) => {
-          setPlan((prev) => withFoundAlbum(prev, id, album));
+          const fill = (prev: Plan | null) =>
+            withSubfolder(prev, id, (sub) => withFoundAlbum(sub, album));
+          setPlan(fill);
           // Also there, as it isn't an edit of the user
-          setBaseline((prev) => withFoundAlbum(prev, id, album));
+          setBaseline(fill);
+          const sub = latestPlan.current?.subfolders[id];
+          if (sub) findMissingCovers([withFoundAlbum(sub, album)]);
         }
       );
+      findMissingCovers(subfolders);
     } catch (err) {
       setErrorMessage(String(err));
       setStatusMessage("Failed to calculate plan.");
@@ -468,6 +563,8 @@ export function useMusicVarnisher() {
       );
       setRenamedTracks((prev) => ({ ...prev, [folderId]: renamed }));
       setReviewed((prev) => ({ ...prev, [folderId]: true }));
+      // The names are settled now
+      findMissingCovers([sub]);
       if (renamed.length > 0) {
         setStatusMessage(
           `Removed "${sub.artist}" from ${renamed.length} track(s) in ${sub.name}.`
@@ -511,6 +608,7 @@ export function useMusicVarnisher() {
     setNoiseWords,
     setSubfolderOverrideField,
     setSubfolderDestinationOverride,
+    setSubfolderCover,
     updatePlannedTrack,
     handleCalculateChanges,
     handleExecutePlan,

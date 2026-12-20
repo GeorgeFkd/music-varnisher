@@ -13,7 +13,8 @@ export function LookupProgress({ lookups }: LookupProgressProps) {
         <div className={styles.row} role="status">
           <progress value={progress.done} max={progress.total} />
           <span className={styles.text}>
-            Looking up albums online, {progress.done + 1} of {progress.total}:{" "}
+            Looking up {progress.kind}s online, {progress.done + 1} of{" "}
+            {progress.total}:{" "}
             {progress.folder}
           </span>
           <button

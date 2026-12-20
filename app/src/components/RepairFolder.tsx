@@ -5,6 +5,8 @@ import {
   type LibraryRepair,
   type RepairFolderEntry,
 } from "../hooks/useLibraryRepair";
+import { lookupState } from "../hooks/useAlbumLookups";
+import { CoverChoices } from "./CoverChoices";
 import { LookupNote } from "./LookupNote";
 import { NameChoices } from "./NameChoices";
 import styles from "./RepairFolder.module.css";
@@ -12,6 +14,7 @@ import styles from "./RepairFolder.module.css";
 const FIX_LABELS: Record<Fix["kind"], string> = {
   artist: "Artist",
   album: "Album",
+  cover: "Cover",
   titles: "Titles",
   fileNames: "File names",
   numbers: "Track numbers",
@@ -115,17 +118,28 @@ function FixRow({ folder, fix, repair }: FixRowProps) {
         <input
           type="checkbox"
           checked={fix.enabled}
-          disabled={fix.needsChoice || repair.isBusy}
+          disabled={fix.needsChoice || fix.cover?.isKept || repair.isBusy}
           onChange={() => repair.toggleFix(folder, kind)}
         />
         <strong>{FIX_LABELS[kind]}</strong>
         <span className={styles.note}>{fix.problem}</span>
       </label>
 
-      {kind === "album" && (
+      {(kind === "album" || kind === "cover") && (
         <LookupNote
           className={styles.note}
-          state={repair.lookups.states[folder]}
+          kind={kind}
+          state={lookupState(repair.lookups.states, kind, folder)}
+        />
+      )}
+
+      {fix.cover && repair.check && (
+        <CoverChoices
+          parentFolder={repair.check.libraryFolder}
+          folder={folder}
+          report={fix.cover}
+          disabled={repair.isBusy}
+          onChoose={(cover) => repair.choose(folder, kind, { cover })}
         />
       )}
 

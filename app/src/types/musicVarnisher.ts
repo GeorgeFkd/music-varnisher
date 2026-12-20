@@ -58,8 +58,48 @@ export interface ExecuteProgress {
 }
 
 export type FolderKind = "album" | "playlist";
-export type FixKind = "artist" | "album" | "titles" | "fileNames" | "numbers";
+export type FixKind =
+  | "artist"
+  | "album"
+  | "cover"
+  | "titles"
+  | "fileNames"
+  | "numbers";
 export type NumberSource = "tags" | "fileNames" | "alphabetical";
+
+export type CoverSource =
+  | { kind: "track"; file: string }
+  | { kind: "folder"; file: string }
+  | { kind: "image"; path: string }
+  | { kind: "download"; path: string };
+
+export interface CoverRef {
+  id: string;
+  source: CoverSource;
+}
+
+export type CoverChoice = { kind: "keep" } | ({ kind: "use" } & CoverRef);
+
+export interface CoverOption extends CoverRef {
+  trackCount: number;
+  width: number;
+  height: number;
+}
+
+export interface CoverReport {
+  state: "same" | "incomplete" | "different" | "playlist" | "missing";
+  options: CoverOption[];
+  chosen: CoverRef | null;
+  isKept: boolean;
+  needsChoice: boolean;
+  problem: string | null;
+}
+
+export interface CoverLookup {
+  cover: CoverOption | null;
+  message: string | null;
+  serviceFailed: boolean;
+}
 
 export interface RepairDecisions {
   kind: FolderKind | null;
@@ -67,6 +107,8 @@ export interface RepairDecisions {
   album: string | null;
   numbering: NumberSource | null;
   onlineAlbum: string | null;
+  cover: CoverChoice | null;
+  onlineCover: CoverOption | null;
   skipped: FixKind[];
 }
 
@@ -80,6 +122,7 @@ export interface Fix {
   chosenName: string | null;
   numberSources: NumberSource[];
   chosenNumberSource: NumberSource | null;
+  cover: CoverReport | null;
   changes: { before: string; after: string }[];
 }
 
@@ -87,6 +130,7 @@ export interface FolderReport {
   kind: FolderKind;
   trackCount: number;
   isAlbumMissing: boolean;
+  coverQuery: { artist: string; album: string } | null;
   unreadable: string[];
   fixes: Fix[];
 }
@@ -129,6 +173,7 @@ export interface FolderOverride {
   artist: string | null;
   pinnedAlbum: boolean;
   pinnedArtist: boolean;
+  cover: CoverChoice | null;
 }
 
 export interface PlannedTrack {
@@ -161,6 +206,7 @@ export interface PlannedSubfolder {
   warnings: string[];
   conflicts: TagConflict[];
   needsLookup: boolean;
+  cover: CoverReport | null;
 }
 
 export interface Plan {

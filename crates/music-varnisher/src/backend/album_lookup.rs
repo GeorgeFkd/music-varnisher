@@ -221,7 +221,7 @@ fn without_featuring(text: &str) -> &str {
 }
 
 /// Ignores case, whitespace and punctuation, as catalogs write e.g. ’ instead of '.
-fn normalize(title: &str) -> String {
+pub(crate) fn normalize(title: &str) -> String {
     let lower = title.to_lowercase();
     let letters: String = lower.chars().filter(|c| c.is_alphanumeric()).collect();
     if letters.is_empty() {

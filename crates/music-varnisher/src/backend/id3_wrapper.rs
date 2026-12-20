@@ -1,6 +1,11 @@
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
-use id3::{Tag, TagLike, Version, frame::Comment};
+use id3::{
+    Tag, TagLike, Version,
+    frame::{Comment, Picture, PictureType},
+};
+
+use crate::backend::cover::{Cover, CoverInfo, describe_cover};
 
 pub type ErrorType = Box<dyn std::error::Error>;
 pub type TrackNumber = u16;
@@ -15,11 +20,44 @@ fn write_tag(tag: &Tag, file: &Path) -> Result<(), ErrorType> {
     Ok(())
 }
 
+/// The front cover. Many programs don't say what a picture is, so a single one counts as well.
+fn find_cover(tag: &Tag) -> Option<&Picture> {
+    let front = tag
+        .pictures()
+        .find(|p| p.picture_type == PictureType::CoverFront);
+    let mut all = tag.pictures();
+    let single = all.next().filter(|_| all.next().is_none());
+    front
+        .or(single.filter(|p| p.picture_type == PictureType::Other))
+        .filter(|p| !p.data.is_empty())
+}
+
+/// All other pictures, like the one of the artist, are kept.
+fn set_cover(tag: &mut Tag, cover: &Cover) {
+    if let Some(replaced) = find_cover(tag).map(|p| p.picture_type) {
+        tag.remove_picture_by_type(replaced);
+    }
+    tag.remove_picture_by_type(PictureType::CoverFront);
+    tag.add_frame(Picture {
+        mime_type: cover.mime_type.to_owned(),
+        picture_type: PictureType::CoverFront,
+        description: String::new(),
+        data: cover.data.clone(),
+    });
+}
+
+/// `None` if the track has no cover.
+pub fn read_cover_data(file: &Path) -> Result<Option<Vec<u8>>, ErrorType> {
+    let tag = Tag::read_from_path(file)?;
+    Ok(find_cover(&tag).map(|p| p.data.clone()))
+}
+
 pub struct TrackTags {
     pub artist: Option<String>,
     pub album: Option<String>,
     pub title: Option<String>,
     pub number: Option<TrackNumber>,
+    pub cover: Option<CoverInfo>,
 }
 
 /// Reads the file only once. No tag at all is fine, an error means that it is broken.
@@ -34,6 +72,7 @@ pub fn read_track_tags(file: &Path) -> Result<TrackTags, ErrorType> {
         album: tag.album().map(str::to_owned),
         title: tag.title().map(str::to_owned),
         number: tag.track().and_then(|n| TrackNumber::try_from(n).ok()),
+        cover: find_cover(&tag).map(|p| describe_cover(&p.data)),
     })
 }
 
@@ -44,6 +83,8 @@ pub struct TagChanges {
     pub album: Option<String>,
     pub title: Option<String>,
     pub number: Option<TrackNumber>,
+    /// Shared by all the tracks that get it
+    pub cover: Option<Arc<Cover>>,
 }
 
 impl TagChanges {
@@ -66,6 +107,9 @@ pub fn write_tag_changes(file: &Path, changes: &TagChanges) -> Result<(), ErrorT
     }
     if let Some(number) = changes.number {
         tag.set_track(number.into());
+    }
+    if let Some(cover) = &changes.cover {
+        set_cover(&mut tag, cover);
     }
     write_tag(&tag, file)
 }
@@ -157,4 +201,52 @@ pub fn set_title_to(file: &Path, title: &str) -> Result<String, ErrorType> {
     tag.set_title(title);
     write_tag(&tag, file)?;
     Ok(format!("title set to {title:?}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::cover::{test_image, to_cover};
+
+    #[test]
+    fn only_the_front_cover_is_replaced() {
+        let name = format!("varnisher-cover-tag-{}.mp3", std::process::id());
+        let file = std::env::temp_dir().join(name);
+        let picture = |picture_type, variant| Picture {
+            mime_type: "image/jpg".to_owned(),
+            picture_type,
+            description: String::new(),
+            data: test_image(variant),
+        };
+        let new_cover = TagChanges {
+            cover: Some(Arc::new(to_cover(test_image(9)).unwrap())),
+            ..Default::default()
+        };
+        for (before, found, count) in [
+            (vec![], None, 1),
+            (vec![(PictureType::Other, 1)], Some(1), 1),
+            (vec![(PictureType::Artist, 1)], None, 2),
+            (
+                vec![(PictureType::Artist, 1), (PictureType::CoverFront, 2)],
+                Some(2),
+                2,
+            ),
+        ] {
+            std::fs::write(&file, b"audio").unwrap();
+            let mut tag = Tag::new();
+            tag.set_title("Song");
+            for (kind, variant) in before {
+                tag.add_frame(picture(kind, variant));
+            }
+            write_tag(&tag, &file).unwrap();
+            assert_eq!(read_cover_data(&file).unwrap(), found.map(test_image));
+
+            write_tag_changes(&file, &new_cover).unwrap();
+            assert_eq!(read_cover_data(&file).unwrap(), Some(test_image(9)));
+            let tag = Tag::read_from_path(&file).unwrap();
+            assert_eq!((tag.pictures().count(), tag.title()), (count, Some("Song")));
+            assert!(std::fs::read(&file).unwrap().ends_with(b"audio"));
+        }
+        std::fs::remove_file(&file).unwrap();
+    }
 }

@@ -323,3 +323,15 @@
 /*   background-color: #ffffff; */
 /*   color: #18181b; */
 /* } */
+
+.cover {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.coverTitle {
+  color: #27272a;
+  font-size: 0.85rem;
+  font-weight: 600;
+}

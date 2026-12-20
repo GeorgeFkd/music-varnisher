@@ -14,10 +14,14 @@ use serde::{Deserialize, Serialize};
 use crate::{
     actions::{
         album_tagger::common_value,
+        cover_art::{CoverChoice, CoverOption, CoverReport, CoverState, check_covers},
         name_shortener::{clean_title, split_number_prefix},
         numbered_name,
     },
-    backend::id3_wrapper::{TagChanges, TrackNumber, read_track_tags},
+    backend::{
+        cover::{CoverInfo, CoverRef},
+        id3_wrapper::{TagChanges, TrackNumber, read_track_tags},
+    },
     is_audio_and_supported,
     paths::sanitize_component,
 };
@@ -35,6 +39,7 @@ pub enum FolderKind {
 pub enum FixKind {
     Artist,
     Album,
+    Cover,
     Titles,
     FileNames,
     Numbers,
@@ -59,6 +64,9 @@ pub struct RepairDecisions {
     pub numbering: Option<NumberSource>,
     /// The result of an online lookup, which is offered as a choice
     pub online_album: Option<String>,
+    pub cover: Option<CoverChoice>,
+    /// A downloaded one, for folders without any cover
+    pub online_cover: Option<CoverOption>,
     pub skipped: Vec<FixKind>,
 }
 
@@ -83,7 +91,14 @@ pub struct Fix {
     pub chosen_name: Option<String>,
     pub number_sources: Vec<NumberSource>,
     pub chosen_number_source: Option<NumberSource>,
+    pub cover: Option<CoverReport>,
     pub changes: Vec<Change>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CoverQuery {
+    pub artist: String,
+    pub album: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -93,6 +108,8 @@ pub struct FolderReport {
     pub track_count: usize,
     /// An album without any album tag, so looking it up online could help
     pub is_album_missing: bool,
+    /// Set if there is no cover anywhere, to look for one online
+    pub cover_query: Option<CoverQuery>,
     /// Files with broken tags. They are ignored and stay as they are.
     pub unreadable: Vec<String>,
     /// Empty if the folder is fine
@@ -105,13 +122,18 @@ pub struct TrackRepair {
     pub target_name: String,
     /// What the tags are now
     pub old_tags: TagChanges,
+    /// Without the cover, see `gets_cover`
     pub tags: TagChanges,
+    /// True if the track gets the cover of `FolderRepair`
+    pub gets_cover: bool,
 }
 
 pub struct FolderRepair {
     pub report: FolderReport,
     /// Every readable track, including the ones without changes
     pub tracks: Vec<TrackRepair>,
+    /// Not loaded yet, as that isn't needed for showing the fixes
+    pub cover: Option<CoverRef>,
 }
 
 struct Track {
@@ -126,6 +148,7 @@ struct Track {
     album: Option<String>,
     title: Option<String>,
     tag_number: Option<TrackNumber>,
+    cover: Option<CoverInfo>,
 }
 
 const MISSING: &str = "–";
@@ -164,6 +187,7 @@ fn load_tracks(dir: &Path) -> io::Result<(Vec<Track>, Vec<String>)> {
             album: not_blank(tags.album),
             title: not_blank(tags.title),
             tag_number: tags.number,
+            cover: tags.cover,
         });
     }
     split_number_prefixes(&mut tracks);
@@ -223,6 +247,7 @@ pub fn check_folder(
     let mut album_artist = None;
     let mut new_artist = None;
     let mut new_album = None;
+    let mut common_album = None;
 
     if kind == FolderKind::Album && !tracks.is_empty() {
         let artists: Vec<Option<&str>> = tracks.iter().map(|t| t.artist.as_deref()).collect();
@@ -247,6 +272,7 @@ pub fn check_folder(
             let folder_name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
             suggestions.extend(folder_name.filter(|n| Some(n) != decisions.online_album.as_ref()));
         }
+        common_album = albums[0].map(str::to_owned);
         if let Some(fix) = check_tag(
             FixKind::Album,
             &tracks,
@@ -254,13 +280,39 @@ pub fn check_folder(
             decisions.album.as_deref(),
             suggestions,
         ) {
-            new_album = fix
-                .chosen_name
-                .clone()
-                .filter(|_| is_enabled(FixKind::Album));
+            common_album = fix.chosen_name.clone();
+            new_album = common_album.clone().filter(|_| is_enabled(FixKind::Album));
             fixes.push(fix);
         }
     }
+
+    let current_covers: Vec<_> = tracks
+        .iter()
+        .map(|t| (t.file_name.as_str(), t.cover.as_ref()))
+        .collect();
+    let covers = check_covers(
+        dir,
+        &current_covers,
+        kind == FolderKind::Playlist,
+        decisions.cover.as_ref(),
+        decisions.online_cover.as_ref(),
+    )?;
+    let is_cover_missing = covers.state == CoverState::Missing && !tracks.is_empty();
+    let cover_query = match (is_cover_missing, kind, &album_artist, common_album) {
+        (true, FolderKind::Album, Some(artist), Some(album)) => Some(CoverQuery {
+            artist: artist.clone(),
+            album,
+        }),
+        _ => None,
+    };
+    let new_cover = covers.chosen.clone().filter(|_| is_enabled(FixKind::Cover));
+    let gets_cover = |track: &Track, cover: &CoverRef| {
+        track
+            .cover
+            .as_ref()
+            .is_none_or(|current| current.id != cover.id)
+    };
+    fixes.extend(cover_fix(covers, &tracks, gets_cover));
 
     let clean = |text: &str, track: &Track| clean_name(text, album_artist.as_deref(), track, noise);
 
@@ -326,7 +378,8 @@ pub fn check_folder(
     }
 
     for fix in &mut fixes {
-        fix.enabled = !fix.needs_choice && is_enabled(fix.kind);
+        let is_kept = fix.cover.as_ref().is_some_and(|c| c.is_kept);
+        fix.enabled = !fix.needs_choice && !is_kept && is_enabled(fix.kind);
     }
 
     let different = |new: &Option<String>, old: &Option<String>| new.clone().filter(|_| new != old);
@@ -341,13 +394,16 @@ pub fn check_folder(
                 album: track.album.clone(),
                 title: track.title.clone(),
                 number: track.tag_number,
+                cover: None,
             },
             tags: TagChanges {
                 artist: different(&new_artist, &track.artist),
                 album: different(&new_album, &track.album),
                 title: titles[i].clone().filter(|_| is_enabled(FixKind::Titles)),
                 number: new_numbers[i].filter(|_| new_numbers[i] != track.tag_number),
+                cover: None,
             },
+            gets_cover: new_cover.as_ref().is_some_and(|c| gets_cover(track, c)),
         })
         .collect();
 
@@ -356,10 +412,12 @@ pub fn check_folder(
             kind,
             track_count: tracks.len() + unreadable.len(),
             is_album_missing,
+            cover_query,
             unreadable,
             fixes,
         },
         tracks: repairs,
+        cover: new_cover,
     })
 }
 
@@ -374,8 +432,58 @@ fn new_fix(kind: FixKind, problem: String) -> Fix {
         chosen_name: None,
         number_sources: Vec::new(),
         chosen_number_source: None,
+        cover: None,
         changes: Vec::new(),
     }
+}
+
+/// `None` if there is nothing to do, or nothing that could be done.
+fn cover_fix(
+    report: CoverReport,
+    tracks: &[Track],
+    gets_cover: impl Fn(&Track, &CoverRef) -> bool,
+) -> Option<Fix> {
+    let count = tracks.iter().filter(|t| t.cover.is_none()).count();
+    let problem = match report.state {
+        CoverState::Same => return None,
+        CoverState::Missing if report.options.is_empty() && report.problem.is_none() => {
+            return None;
+        }
+        CoverState::Missing => "No track has a cover.".to_owned(),
+        // It might be one in a format that can't be copied
+        CoverState::Incomplete if report.options.is_empty() => return None,
+        CoverState::Incomplete => format!("The cover is missing in {count} track(s)."),
+        CoverState::Different if count == tracks.len() => {
+            "No track has a cover, but the folder has several images.".to_owned()
+        }
+        CoverState::Different => "The tracks have different covers.".to_owned(),
+        CoverState::Playlist => "The tracks have their own covers, like in a playlist.".to_owned(),
+    };
+    let mut fix = new_fix(FixKind::Cover, problem);
+    fix.can_choose = true;
+    fix.needs_choice = report.needs_choice;
+    if let Some(chosen) = &report.chosen {
+        let new = report.options.iter().find(|o| o.id == chosen.id);
+        let after = new.map_or(String::new(), |o| format!("{}×{}", o.width, o.height));
+        fix.changes = tracks
+            .iter()
+            .filter(|t| gets_cover(t, chosen))
+            .map(|t| {
+                let before = match &t.cover {
+                    None => MISSING.to_owned(),
+                    Some(cover) => cover
+                        .size
+                        .map_or("unknown image".to_owned(), |(w, h)| format!("{w}×{h}")),
+                };
+                Change {
+                    before: format!("{}: {before}", t.file_name),
+                    after: format!("{}: {after} (chosen cover)", t.file_name),
+                }
+            })
+            .collect();
+    }
+    fix.cover = Some(report);
+    Some(fix)
 }
 
 /// `None` if all the tracks of the album have the same value.
@@ -646,6 +754,7 @@ mod tests {
                 album: text(album),
                 title: text(title),
                 number: (number > 0).then_some(number),
+                cover: None,
             };
             if !tags.is_empty() {
                 write_tag_changes(&path, &tags).unwrap();
@@ -902,5 +1011,52 @@ mod tests {
         assert_eq!(repair.report.fixes[0].names, ["Found", "Folder"]);
         assert!(repair.report.fixes[0].needs_choice);
         assert!(repair.tracks[0].tags.is_empty());
+    }
+
+    #[test]
+    fn covers_are_filled_in_and_playlists_ask_for_an_image() {
+        use crate::backend::cover::{test_image, to_cover};
+        let dir = folder(
+            "repair-covers",
+            &[
+                ("01. X.mp3", "A", "B", "X", 1),
+                ("02. Y.mp3", "A", "B", "Y", 2),
+                ("03. Z.mp3", "A", "B", "Z", 3),
+            ],
+        );
+        let query = check(&dir, &RepairDecisions::default()).report.cover_query;
+        let expected = CoverQuery {
+            artist: "A".to_owned(),
+            album: "B".to_owned(),
+        };
+        assert_eq!(query, Some(expected));
+
+        let set_cover = |file: &str, variant| {
+            let changes = TagChanges {
+                cover: Some(to_cover(test_image(variant)).unwrap().into()),
+                ..Default::default()
+            };
+            write_tag_changes(&dir.0.join("Folder").join(file), &changes).unwrap();
+        };
+        set_cover("02. Y.mp3", 1);
+        let repair = check(&dir, &RepairDecisions::default());
+        assert_eq!(kinds(&repair), [FixKind::Cover]);
+        assert!(repair.report.fixes[0].enabled && repair.cover.is_some());
+        let changed: Vec<bool> = repair.tracks.iter().map(|t| t.gets_cover).collect();
+        assert_eq!(changed, [true, false, true]);
+
+        set_cover("01. X.mp3", 2);
+        set_cover("03. Z.mp3", 3);
+        let repair = check(&dir, &RepairDecisions::default());
+        assert!(repair.report.fixes[0].needs_choice && repair.cover.is_none());
+        let state = repair.report.fixes[0].cover.as_ref().unwrap().state;
+        assert_eq!(state, CoverState::Playlist);
+
+        let keep = RepairDecisions {
+            cover: Some(CoverChoice::Keep),
+            ..Default::default()
+        };
+        let fix = &check(&dir, &keep).report.fixes[0];
+        assert!(!fix.needs_choice && !fix.enabled);
     }
 }

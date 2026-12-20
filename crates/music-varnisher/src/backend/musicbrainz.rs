@@ -1,14 +1,24 @@
 use reqwest::{StatusCode, blocking::Client, header::RETRY_AFTER};
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use std::{
+    io::Read,
     sync::{LazyLock, Mutex},
     thread,
     time::{Duration, Instant},
 };
 
-use crate::backend::album_lookup::{AlbumAppearance, ErrorType, MusicCatalog, TrackQuery};
+use crate::backend::{
+    album_lookup::{AlbumAppearance, ErrorType, MusicCatalog, TrackQuery, normalize},
+    cover::MAX_COVER_BYTES,
+    cover_lookup::CoverCatalog,
+};
 
-const ENDPOINT: &str = "https://musicbrainz.org/ws/2/recording/";
+const RECORDINGS: &str = "https://musicbrainz.org/ws/2/recording/";
+const RELEASE_GROUPS: &str = "https://musicbrainz.org/ws/2/release-group/";
+/// Uses the IDs of MusicBrainz, but has no rate limit
+const COVERS: &str = "https://coverartarchive.org/release-group";
+/// Editions and singles with the same name. Not all of them have a cover.
+const MAX_ALBUMS_WITHOUT_COVER: usize = 3;
 /// The service requires an identifying User-Agent with a way to contact the developer.
 const USER_AGENT: &str = concat!(
     "music-varnisher/",
@@ -74,7 +84,7 @@ struct ReleaseGroup {
 
 impl MusicCatalog for MusicBrainz {
     fn find_appearances(&self, track: &TrackQuery) -> Result<Vec<AlbumAppearance>, ErrorType> {
-        let response = search(&build_query(track))
+        let response = search::<SearchResponse>(RECORDINGS, &build_query(track))
             .map_err(|e| format!("searching MusicBrainz for {:?} failed: {e}", track.title))?;
 
         Ok(response
@@ -90,6 +100,92 @@ impl MusicCatalog for MusicBrainz {
             })
             .collect())
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct AlbumSearchResponse {
+    release_groups: Vec<FoundAlbum>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct FoundAlbum {
+    id: String,
+    title: String,
+    primary_type: Option<String>,
+    #[serde(default)]
+    secondary_types: Vec<String>,
+    #[serde(default)]
+    artist_credit: Vec<ArtistCredit>,
+}
+
+#[derive(Deserialize)]
+struct ArtistCredit {
+    name: String,
+    #[serde(default)]
+    joinphrase: String,
+}
+
+impl FoundAlbum {
+    /// The search also returns similar names.
+    fn is(&self, artist: &str, album: &str) -> bool {
+        let all_artists: String = self
+            .artist_credit
+            .iter()
+            .flat_map(|c| [c.name.as_str(), c.joinphrase.as_str()])
+            .collect();
+        let artist = normalize(artist);
+        let is_artist = normalize(&all_artists) == artist
+            || self
+                .artist_credit
+                .iter()
+                .any(|c| normalize(&c.name) == artist);
+        is_artist && normalize(&self.title) == normalize(album)
+    }
+
+    fn is_studio_album(&self) -> bool {
+        self.primary_type.as_deref() == Some("Album") && self.secondary_types.is_empty()
+    }
+}
+
+impl CoverCatalog for MusicBrainz {
+    fn find_cover(&self, artist: &str, album: &str) -> Result<Option<Vec<u8>>, ErrorType> {
+        let query = format!(
+            r#"releasegroup:"{}" AND artist:"{}""#,
+            escape(album),
+            escape(artist)
+        );
+        let mut found = search::<AlbumSearchResponse>(RELEASE_GROUPS, &query)
+            .map_err(|e| format!("searching MusicBrainz for {album:?} failed: {e}"))?
+            .release_groups;
+        found.retain(|a| a.is(artist, album));
+        found.sort_by_key(|a| !a.is_studio_album());
+        for album in found.iter().take(MAX_ALBUMS_WITHOUT_COVER) {
+            let cover = download_cover(&album.id)
+                .map_err(|e| format!("downloading the cover of {:?} failed: {e}", album.title))?;
+            if cover.is_some() {
+                return Ok(cover);
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn download_cover(album_id: &str) -> Result<Option<Vec<u8>>, ErrorType> {
+    let client = CLIENT.as_ref().map_err(|e| e.clone())?;
+    let response = client
+        .get(format!("{COVERS}/{album_id}/front-500"))
+        .send()?;
+    if response.status() == StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let mut data = Vec::new();
+    response
+        .error_for_status()?
+        .take(MAX_COVER_BYTES + 1)
+        .read_to_end(&mut data)?;
+    Ok(Some(data))
 }
 
 fn to_appearance(track_title: &str, release: Release) -> AlbumAppearance {
@@ -130,7 +226,7 @@ fn escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-fn search(query: &str) -> Result<SearchResponse, ErrorType> {
+fn search<T: DeserializeOwned>(endpoint: &str, query: &str) -> Result<T, ErrorType> {
     let client = CLIENT.as_ref().map_err(|e| e.clone())?;
     let mut last_request = LAST_REQUEST.lock().unwrap_or_else(|e| e.into_inner());
 
@@ -140,7 +236,7 @@ fn search(query: &str) -> Result<SearchResponse, ErrorType> {
             thread::sleep(MIN_TIME_BETWEEN_REQUESTS.saturating_sub(last.elapsed()));
         }
         let result = client
-            .get(ENDPOINT)
+            .get(endpoint)
             .query(&[
                 ("query", query),
                 ("fmt", "json"),

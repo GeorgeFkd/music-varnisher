@@ -1,5 +1,7 @@
 pub mod album_cache;
 pub mod album_lookup;
+pub mod cover;
+pub mod cover_lookup;
 pub mod ffmpeg_wrapper;
 pub mod id3_wrapper;
 pub mod scanner;

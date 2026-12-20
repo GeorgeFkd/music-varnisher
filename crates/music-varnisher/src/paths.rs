@@ -88,11 +88,11 @@ pub fn check_destination_outside_library(library: &Path, destination: &Path) -> 
 }
 
 /// Replaces the file in one step, so a crash can't leave a half written one behind.
-pub fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
+pub fn write_atomically(path: &Path, content: impl AsRef<[u8]>) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let temp = path.with_extension("json.tmp");
-    std::fs::write(&temp, text)?;
+    std::fs::write(&temp, content)?;
     std::fs::rename(&temp, path)
 }

@@ -7,7 +7,8 @@ use crate::types::{
     CheckFolderRequest, CheckLibraryRequest, CheckedFolder, ExecuteProgress, InPlaceResult,
     LibraryCheck, RepairRequest, RepairResult,
 };
-use music_varnisher::actions::library_repair::{FolderReport, TrackRepair, check_folder};
+use music_varnisher::actions::library_repair::{Fix, FolderReport, TrackRepair, check_folder};
+use music_varnisher::backend::cover::load_cover;
 use music_varnisher::backend::id3_wrapper::{TagChanges, write_tag_changes};
 use music_varnisher::backend::video_list::{OfficialVideo, update_video_list};
 use music_varnisher::paths::{
@@ -16,6 +17,7 @@ use music_varnisher::paths::{
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tauri::Emitter;
 
 const PROGRESS_EVENT: &str = "repair-progress";
@@ -216,10 +218,26 @@ fn plan_repair(
         if fixes.iter().any(|f| f.enabled) {
             repaired_folders += 1;
         }
-        if fixes.iter().any(|f| !f.enabled) || !repair.report.unreadable.is_empty() {
+        let covers = fixes.iter().filter_map(|f| f.cover.as_ref());
+        if let Some(problem) = covers.filter_map(|c| c.problem.as_ref()).next() {
+            return Err(format!("The cover for {folder:?} can't be used: {problem}"));
+        }
+        let cover = match &repair.cover {
+            Some(cover) => Some(Arc::new(
+                load_cover(&library.join(folder), cover)
+                    .map_err(|e| format!("The cover for {folder:?} can't be used: {e}"))?,
+            )),
+            None => None,
+        };
+        // Keeping the covers was a decision and not a problem
+        let is_open = |f: &Fix| !f.enabled && !f.cover.as_ref().is_some_and(|c| c.is_kept);
+        if fixes.iter().any(is_open) || !repair.report.unreadable.is_empty() {
             unrepaired_folders.push(folder.clone());
         }
-        for track in repair.tracks {
+        for mut track in repair.tracks {
+            if track.gets_cover {
+                track.tags.cover = cover.clone();
+            }
             if !is_plain_name(&track.target_name) {
                 return Err(format!("Invalid file name: {:?}", track.target_name));
             }
@@ -552,9 +570,11 @@ fn copy_file(job: &CopyJob, target: &Path) -> Result<(), Box<dyn std::error::Err
 #[cfg(test)]
 mod tests {
     use super::*;
+    use music_varnisher::actions::cover_art::{CoverChoice, option_from_image};
     use music_varnisher::actions::library_repair::{NumberSource, RepairDecisions};
     use music_varnisher::actions::name_shortener::default_noise_words;
-    use music_varnisher::backend::id3_wrapper::read_track_tags;
+    use music_varnisher::backend::cover::{CoverRef, CoverSource, test_image, to_cover};
+    use music_varnisher::backend::id3_wrapper::{read_cover_data, read_track_tags};
     use std::time::{Duration, SystemTime};
 
     struct TempDir(PathBuf);
@@ -574,6 +594,7 @@ mod tests {
             album: Some("Album".to_owned()),
             title: Some(title.to_owned()),
             number: Some(number),
+            cover: None,
         };
         write_tag_changes(&path, &tags).unwrap();
         let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
@@ -901,5 +922,75 @@ mod tests {
             0
         );
         assert_eq!(listed(), expected(&videos, ["T001-A.mp3", "T002-B.mp3"]));
+    }
+
+    fn set_cover(file: &Path, variant: u8) {
+        let changes = TagChanges {
+            cover: Some(Arc::new(to_cover(test_image(variant)).unwrap())),
+            ..Default::default()
+        };
+        write_tag_changes(file, &changes).unwrap();
+    }
+
+    #[test]
+    fn own_image_is_written_to_all_tracks_of_a_playlist() {
+        let root = create_library("repair-cover");
+        let library = root.0.join("Library");
+        let list = library.join("Playlist");
+        for (n, artist) in [(1, "Ana"), (2, "Bob"), (3, "Cem")] {
+            let name = format!("0{n}. Song.mp3");
+            add_track(&list, &name, artist, "Song", n);
+            set_cover(&list.join(&name), n as u8);
+        }
+        let covers = |dir: &Path| -> Vec<Vec<u8>> {
+            (1..=3)
+                .map(|n| read_cover_data(&dir.join(format!("0{n}. Song.mp3"))))
+                .map(|cover| cover.unwrap().unwrap())
+                .collect()
+        };
+        let before = snapshot(&library);
+
+        // Nothing is chosen yet
+        let copied = create_repaired_copy_impl(request(&root, &["Playlist"]), |_| {}).unwrap();
+        assert_eq!(copied.unrepaired_folders, ["Playlist"]);
+        assert_eq!(snapshot(&root.0.join("Library (repaired)")), before);
+        fs::remove_dir_all(root.0.join("Library (repaired)")).unwrap();
+
+        let image = root.0.join("mine.png");
+        fs::write(&image, test_image(9)).unwrap();
+        let chosen = CoverChoice::Use(CoverRef {
+            id: option_from_image(&image).unwrap().id,
+            source: CoverSource::Image {
+                path: image.clone(),
+            },
+        });
+        let mut req = request(&root, &["Playlist"]);
+        req.decisions.get_mut("Playlist").unwrap().cover = Some(chosen);
+        let again = |req: &RepairRequest| RepairRequest {
+            library_folder: req.library_folder.clone(),
+            destination_folder: req.destination_folder.clone(),
+            noise_words: req.noise_words.clone(),
+            uniform_names: req.uniform_names,
+            decisions: req.decisions.clone(),
+            official_videos_file: req.official_videos_file.clone(),
+        };
+
+        create_repaired_copy_impl(again(&req), |_| {}).unwrap();
+        assert_eq!(snapshot(&library), before, "the library was modified");
+        let in_copy = root.0.join("Library (repaired)/Playlist");
+        assert_eq!(covers(&in_copy), vec![test_image(9); 3]);
+
+        // The image is gone, so nothing may be written
+        fs::rename(&image, root.0.join("moved.png")).unwrap();
+        assert!(repair_in_place_impl(again(&req), |_| {}).is_err());
+        assert_eq!(snapshot(&library), before);
+
+        fs::rename(root.0.join("moved.png"), &image).unwrap();
+        let result = repair_in_place_impl(req, |_| {}).unwrap();
+        assert_eq!((result.changed_files, result.error), (3, None));
+        assert_eq!(covers(&list), vec![test_image(9); 3]);
+        let checked = check(&library);
+        let list = checked.folders.iter().find(|f| f.name == "Playlist");
+        assert!(list.unwrap().report.fixes.is_empty());
     }
 }

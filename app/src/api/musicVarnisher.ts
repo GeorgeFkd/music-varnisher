@@ -1,5 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  CoverLookup,
+  CoverOption,
+  CoverRef,
   InPlaceResult,
   AlbumLookup,
   AppConfig,
@@ -146,4 +149,29 @@ export function repairInPlace(
       officialVideosFile,
     },
   });
+}
+
+export function lookUpCover(
+  artist: string,
+  album: string,
+  cacheFile: string
+): Promise<CoverLookup> {
+  return invoke<CoverLookup>("look_up_cover", {
+    req: { artist, album, cacheFile },
+  });
+}
+
+/** The bytes of one image. */
+export function loadCover(
+  parentFolder: string,
+  folder: string,
+  cover: CoverRef
+): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>("load_cover", {
+    req: { parentFolder, folder, cover },
+  });
+}
+
+export function inspectImage(path: string): Promise<CoverOption> {
+  return invoke<CoverOption>("inspect_image", { path });
 }
