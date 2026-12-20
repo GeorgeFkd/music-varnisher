@@ -54,7 +54,7 @@ export function App() {
           baseline={mv.baseline}
           reviewGroup={mv.reviewGroup}
           reviewed={mv.reviewed}
-          onToggleReviewed={mv.toggleReviewed}
+          onToggleReviewed={(folderId) => void mv.toggleReviewed(folderId)}
         />
 
         {mv.executeProgress && (

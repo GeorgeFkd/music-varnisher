@@ -59,7 +59,12 @@ pub struct PlannedTrack {
     pub source_file: String,
     pub track_number: u32,
     pub title: String,
+    /// Titles edited by the user are kept as they are when recalculating
+    #[serde(default)]
+    pub title_edited: bool,
     pub target_relative_path: String,
+    /// File name of the copy, before the track number is added to it
+    pub target_name: String,
     #[serde(default = "default_true")]
     pub included: bool,
     #[serde(default)]

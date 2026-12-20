@@ -8,6 +8,8 @@ import type {
   GlobalSettings,
   LoadedConfig,
   Plan,
+  PlannedTrack,
+  PluginConfig,
 } from "../types/musicVarnisher.ts";
 
 export type { FolderScan };
@@ -37,6 +39,18 @@ export async function calculatePlan(
     existingPlan,
   };
   return invoke<Plan>("calculate_plan", { req });
+}
+
+export function removeArtistFromTracks(
+  artist: string,
+  tracks: PlannedTrack[],
+  plugins: PluginConfig[]
+): Promise<PlannedTrack[]> {
+  return invoke<PlannedTrack[]>("remove_artist_from_tracks", {
+    artist,
+    tracks,
+    plugins,
+  });
 }
 
 export async function executePlan(

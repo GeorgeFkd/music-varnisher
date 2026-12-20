@@ -1,6 +1,6 @@
 use crate::types::{self, CalculatePlanRequest};
 use music_varnisher::actions::album_tagger::{AlbumTagger, ArtistTagger};
-use music_varnisher::actions::name_shortener::NameShortener;
+use music_varnisher::actions::name_shortener::{NameShortener, clean_title, remove_artist};
 use music_varnisher::actions::{TrackSorter, numbered_name};
 use music_varnisher::backend::album_lookup::MusicCatalog;
 use music_varnisher::backend::id3_wrapper::{TrackNumber, get_title_from};
@@ -31,6 +31,37 @@ pub async fn calculate_plan(req: CalculatePlanRequest) -> Result<Plan, String> {
         .await
         .map_err(|e| format!("Plan calculation task failed: {e}"))?
         .map_err(|e| e.to_string())
+}
+
+/// Cleans the tracks of a folder once the user has settled on its artist.
+#[tauri::command]
+pub fn remove_artist_from_tracks(
+    artist: String,
+    tracks: Vec<PlannedTrack>,
+    plugins: Vec<PluginConfig>,
+) -> Vec<PlannedTrack> {
+    if !plugin_enabled(&plugins, "name_shortening") {
+        return tracks;
+    }
+    tracks
+        .into_iter()
+        .map(|track| {
+            let target_name = NameShortener::shorten(&track.source_file, Some(&artist));
+            let folder = track
+                .target_relative_path
+                .rsplit_once('/')
+                .map_or("", |(folder, _)| folder);
+            PlannedTrack {
+                title: remove_artist(&track.title, &artist),
+                target_relative_path: format!(
+                    "{folder}/{}",
+                    numbered_name(track.track_number as usize, &target_name)
+                ),
+                target_name,
+                ..track
+            }
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -184,8 +215,7 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
 
     // Source name -> shortened name, from the shortener's own plan
     let shortened: HashMap<String, String> = if shorten_enabled {
-        // Till we have complete artists per track/album it is not ideal yet.
-        NameShortener::plan(&entries, None)
+        NameShortener::plan(&entries, Some(&artist))
             .into_iter()
             .map(|p| (p.source_file_name, p.dest_file_name))
             .collect()
@@ -208,28 +238,37 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
                 let previous = prev.and_then(|p| p.tracks.iter().find(|t| t.id == id));
                 let track_number = previous.map_or(item.track_number, |t| t.track_number);
                 let included = previous.is_none_or(|t| t.included);
-                let title = previous.map(|t| t.title.clone()).unwrap_or_else(|| {
-                    get_title_from(&item.entry).unwrap_or_else(|_| {
+                let edited_title = previous.filter(|t| t.title_edited).map(|t| t.title.clone());
+                let title_edited = edited_title.is_some();
+                let title = edited_title.unwrap_or_else(|| {
+                    let original = get_title_from(&item.entry).unwrap_or_else(|_| {
                         item.entry
                             .file_stem()
                             .map(|s| s.to_string_lossy().into_owned())
                             .unwrap_or_default()
-                    })
+                    });
+                    if shorten_enabled {
+                        clean_title(&original, Some(&artist))
+                    } else {
+                        original
+                    }
                 });
 
-                let short_name = shortened.get(&source_file).unwrap_or(&source_file);
+                let target_name = shortened.get(&source_file).unwrap_or(&source_file).clone();
                 let formatted_track_path = format!(
                     "{}/{}/{}",
                     safe_component(&artist, "Unknown Artist"),
                     safe_component(&album, "Unknown Album"),
-                    finish_name(sort_enabled, track_number, short_name)
+                    finish_name(sort_enabled, track_number, &target_name)
                 );
                 PlannedTrack {
                     id,
                     target_relative_path: formatted_track_path,
+                    target_name,
                     source_file,
                     track_number,
                     title,
+                    title_edited,
                     included,
                     needs_review: missing_metadata,
                     review_prompt: None,
@@ -323,6 +362,9 @@ pub fn execute_plan_impl(
             if !is_plain_name(&track.source_file) {
                 return Err(format!("Invalid file name: {:?}", track.source_file));
             }
+            if !is_plain_name(&track.target_name) {
+                return Err(format!("Invalid file name: {:?}", track.target_name));
+            }
             let source = library.join(&sub.name).join(&track.source_file);
             if !source.is_file() {
                 return Err(format!("Source file is missing: {source:?}"));
@@ -334,7 +376,7 @@ pub fn execute_plan_impl(
             // update the stored target_relative_path.
             let target = album_dir.join(numbered_name(
                 track.track_number as usize,
-                &track.source_file,
+                &track.target_name,
             ));
             if target.exists() {
                 return Err(format!(
@@ -413,4 +455,131 @@ pub fn execute_plan_impl(
         "Copied {} track(s) to the destination. The library was not modified.",
         jobs.len()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use music_varnisher::backend::id3_wrapper::{
+        set_artist_to, set_id3_album_name_to, set_title_to,
+    };
+
+    #[test]
+    fn artist_picked_in_review_is_removed_from_titles_and_copied_files() {
+        let root = std::env::temp_dir().join(format!("varnisher-review-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let album = root.join("library/Album");
+        fs::create_dir_all(&album).unwrap();
+        for (title, artist) in [("One", "Metallica"), ("Battery", "Someone")] {
+            let file = album.join(format!("Metallica - {title}.mp3"));
+            fs::write(&file, b"").unwrap();
+            set_title_to(&file, &format!("Metallica - {title}")).unwrap();
+            set_artist_to(&file, artist).unwrap();
+        }
+
+        let global = GlobalSettings {
+            destination_folder: root.join("out").to_string_lossy().into_owned(),
+            plugins: ["album_tagging", "track_sorting", "name_shortening"]
+                .map(|name| PluginConfig {
+                    name: name.to_owned(),
+                    enabled: true,
+                    options: vec![],
+                })
+                .to_vec(),
+        };
+        let calculate = |existing_plan| {
+            calculate_plan_impl(CalculatePlanRequest {
+                source_folder: root.join("library"),
+                global: global.clone(),
+                overrides: HashMap::new(),
+                existing_plan,
+            })
+            .unwrap()
+        };
+
+        let mut plan = calculate(None);
+        let sub = plan.subfolders.values_mut().next().unwrap();
+        assert_eq!(sub.conflicts.len(), 1);
+        sub.artist = "Metallica".to_owned();
+        sub.album = "Album".to_owned();
+        sub.tracks = remove_artist_from_tracks(
+            sub.artist.clone(),
+            sub.tracks.clone(),
+            global.plugins.clone(),
+        );
+
+        // Recalculating must not bring the artist back
+        let plan = calculate(Some(plan));
+        let tracks = plan.subfolders.values().next().unwrap().tracks.clone();
+        execute_plan_impl(
+            ExecutePlanRequest {
+                source_folder: root.join("library"),
+                global: global.clone(),
+                overrides: HashMap::new(),
+                plan,
+            },
+            |_| {},
+        )
+        .unwrap();
+
+        for track in tracks {
+            assert!(["One", "Battery"].contains(&track.title.as_str()));
+            let copy = root.join("out").join(&track.target_relative_path);
+            assert!(copy.ends_with(format!("T{:03}-{}.mp3", track.track_number, track.title)));
+            assert_eq!(get_title_from(&copy).unwrap(), track.title);
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn known_artist_and_noise_are_removed_without_a_review() {
+        let root = std::env::temp_dir().join(format!("varnisher-names-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("Hypnotize");
+        fs::create_dir_all(&dir).unwrap();
+        let name = "System Of A Down - Hypnotize (Official HD Video)";
+        let file = dir.join(format!("{name}.mp3"));
+        fs::write(&file, b"").unwrap();
+        set_title_to(&file, name).unwrap();
+        set_artist_to(&file, "System Of A Down").unwrap();
+        set_id3_album_name_to(&file, "Hypnotize").unwrap();
+
+        let calculate = |existing_plan| {
+            let plan = calculate_plan_impl(CalculatePlanRequest {
+                source_folder: root.clone(),
+                global: GlobalSettings {
+                    destination_folder: String::new(),
+                    plugins: ["album_tagging", "track_sorting", "name_shortening"]
+                        .map(|name| PluginConfig {
+                            name: name.to_owned(),
+                            enabled: true,
+                            options: vec![],
+                        })
+                        .to_vec(),
+                },
+                overrides: HashMap::new(),
+                existing_plan,
+            });
+            plan.unwrap()
+        };
+
+        let mut plan = calculate(None);
+        let sub = plan.subfolders.values_mut().next().unwrap();
+        assert!(!sub.needs_review);
+        assert_eq!(sub.tracks[0].title, "Hypnotize");
+        assert_eq!(
+            sub.tracks[0].target_relative_path,
+            "System Of A Down/Hypnotize/T001-Hypnotize.mp3"
+        );
+
+        // What the user typed wins over the cleanup
+        sub.tracks[0].title = name.to_owned();
+        sub.tracks[0].title_edited = true;
+        let plan = calculate(Some(plan));
+        assert_eq!(
+            plan.subfolders.values().next().unwrap().tracks[0].title,
+            name
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

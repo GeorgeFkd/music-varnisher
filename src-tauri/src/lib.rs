@@ -19,6 +19,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::scan_music_folder,
             commands::calculate_plan,
+            commands::remove_artist_from_tracks,
             commands::execute_plan,
             config::load_config,
             config::save_config

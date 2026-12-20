@@ -55,7 +55,9 @@ export interface PlannedTrack {
   sourceFile: string;
   trackNumber: number;
   title: string;
+  titleEdited: boolean;
   targetRelativePath: string;
+  targetName: string;
   included: boolean;
   needsReview: boolean;
   reviewPrompt: string | null;

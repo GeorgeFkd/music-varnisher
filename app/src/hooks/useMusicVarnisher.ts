@@ -6,6 +6,7 @@ import {
   calculatePlan,
   executePlan,
   loadConfig,
+  removeArtistFromTracks,
   saveConfig,
   type FolderScan,
 } from "../api/musicVarnisher.ts";
@@ -68,6 +69,10 @@ export function useMusicVarnisher() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [reviewGroup, setReviewGroup] = useState<Record<string, boolean>>({});
   const [reviewed, setReviewed] = useState<Record<string, boolean>>({});
+  // Tracks whose names changed by marking a folder as reviewed, to be able to undo it
+  const [renamedTracks, setRenamedTracks] = useState<
+    Record<string, { before: PlannedTrack; after: PlannedTrack }[]>
+  >({});
   const [baseline, setBaseline] = useState<Plan | null>(null);
 
   const [configPath, setConfigPath] = useState<string | null>(null);
@@ -162,6 +167,7 @@ export function useMusicVarnisher() {
     setBaseline(null);
     setReviewGroup({});
     setReviewed({});
+    setRenamedTracks({});
     await scanFolder(selected);
   }
 
@@ -256,7 +262,13 @@ export function useMusicVarnisher() {
           [folderId]: {
             ...sub,
             tracks: sub.tracks.map((t) =>
-              t.id === trackId ? { ...t, ...patch } : t
+              t.id === trackId
+                ? {
+                    ...t,
+                    ...patch,
+                    titleEdited: t.titleEdited || patch.title !== undefined,
+                  }
+                : t
             ),
           },
         },
@@ -282,6 +294,7 @@ export function useMusicVarnisher() {
         )
       );
       setReviewed({});
+      setRenamedTracks({});
       setStatusMessage(
         "Plan calculated. Review or edit fields inline before clicking Execute."
       );
@@ -309,8 +322,80 @@ export function useMusicVarnisher() {
     }
   }
 
-  function toggleReviewed(folderId: string) {
-    setReviewed((prev) => ({ ...prev, [folderId]: !prev[folderId] }));
+  /** Swaps the names of tracks, unless the title was edited in the meantime. */
+  function replaceTrackNames(
+    folderId: string,
+    changes: { from: PlannedTrack; to: PlannedTrack }[]
+  ) {
+    setPlan((prev) => {
+      const sub = prev?.subfolders[folderId];
+      if (!prev || !sub) return prev;
+      const tracks = sub.tracks.map((track) => {
+        const change = changes.find(({ from }) => from.id === track.id);
+        if (!change) return track;
+        const { from, to } = change;
+        return {
+          ...track,
+          title: track.title === from.title ? to.title : track.title,
+          targetName: to.targetName,
+          targetRelativePath: to.targetRelativePath,
+        };
+      });
+      return {
+        ...prev,
+        subfolders: { ...prev.subfolders, [folderId]: { ...sub, tracks } },
+      };
+    });
+  }
+
+  /** Marking as reviewed removes the chosen artist from the track names, undoing restores them. */
+  async function toggleReviewed(folderId: string) {
+    const sub = plan?.subfolders[folderId];
+    if (!sub) return;
+    setErrorMessage(null);
+
+    if (reviewed[folderId]) {
+      const renamed = renamedTracks[folderId] ?? [];
+      replaceTrackNames(
+        folderId,
+        renamed.map(({ before, after }) => ({ from: after, to: before }))
+      );
+      setRenamedTracks((prev) => ({ ...prev, [folderId]: [] }));
+      if (renamed.length > 0) {
+        setStatusMessage(
+          `Restored the names of ${renamed.length} track(s) in ${sub.name}.`
+        );
+      }
+      setReviewed((prev) => ({ ...prev, [folderId]: false }));
+      return;
+    }
+
+    try {
+      const cleaned = await removeArtistFromTracks(
+        sub.artist,
+        sub.tracks,
+        global.plugins
+      );
+      const renamed = sub.tracks
+        .map((before, i) => ({ before, after: cleaned[i] }))
+        .filter(
+          ({ before, after }) =>
+            before.title !== after.title || before.targetName !== after.targetName
+        );
+      replaceTrackNames(
+        folderId,
+        renamed.map(({ before, after }) => ({ from: before, to: after }))
+      );
+      setRenamedTracks((prev) => ({ ...prev, [folderId]: renamed }));
+      setReviewed((prev) => ({ ...prev, [folderId]: true }));
+      if (renamed.length > 0) {
+        setStatusMessage(
+          `Removed "${sub.artist}" from ${renamed.length} track(s) in ${sub.name}.`
+        );
+      }
+    } catch (err) {
+      setErrorMessage(String(err));
+    }
   }
 
 
