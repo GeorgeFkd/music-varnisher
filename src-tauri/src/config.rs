@@ -4,6 +4,7 @@
 //! - Windows: `%APPDATA%\music-varnisher\config.json`
 
 use crate::types::{AppConfig, LoadedConfig};
+use music_varnisher::actions::name_shortener::default_noise_words;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -53,6 +54,7 @@ pub fn load_config(app: tauri::AppHandle) -> Result<LoadedConfig, String> {
         path: path.to_string_lossy().into_owned(),
         config,
         error,
+        default_noise_words: default_noise_words(),
     })
 }
 
@@ -89,6 +91,7 @@ mod tests {
                     enabled: false,
                     options: vec![],
                 }],
+                noise_words: vec!["karaoke".to_owned()],
             },
         };
         write_config(&path, &config).unwrap();
@@ -99,7 +102,15 @@ mod tests {
         assert_eq!(loaded.source_folder, "/music");
         assert_eq!(loaded.global.destination_folder, "/organized");
         assert!(loaded.global.plugins[0].enabled);
+        assert_eq!(loaded.global.noise_words, ["karaoke"]);
         clean_up(&path);
+    }
+
+    #[test]
+    fn config_from_before_noise_words_gets_the_default_ones() {
+        let text = r#"{"sourceFolder":"/music","global":{"destinationFolder":"","plugins":[]}}"#;
+        let config: AppConfig = serde_json::from_str(text).unwrap();
+        assert_eq!(config.global.noise_words, default_noise_words());
     }
 
     #[test]

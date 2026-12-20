@@ -1,3 +1,4 @@
+import { ErrorMessage } from "./ErrorMessage";
 import styles from "./ActionFooter.module.css";
 
 interface ActionFooterProps {
@@ -23,11 +24,7 @@ export function ActionFooter({
         {isBusy ? "Working..." : statusMessage}
       </div>
 
-      {errorMessage && (
-        <div className={styles.errorBar} role="alert">
-          {errorMessage}
-        </div>
-      )}
+      <ErrorMessage message={errorMessage} />
 
       <div className={styles.footerActions}>
         <button

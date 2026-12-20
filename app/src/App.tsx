@@ -1,14 +1,18 @@
 import { useState } from "react";
 import { useMusicVarnisher } from "./hooks/useMusicVarnisher";
-import { GlobalSettingsSection } from "./components/GlobalSettingsSection";
-import { SubfoldersSection } from "./components/SubfoldersSection";
-import { InfoButton } from "./components/InfoButton";
-import { InfoModal } from "./components/InfoModal";
-import { ActionFooter } from "./components/ActionFooter";
+import { LibraryPage } from "./pages/LibraryPage";
+import { SettingsPage } from "./pages/SettingsPage";
 import styles from "./App.module.css";
 
+type Page = "library" | "settings";
+
+const PAGES: { id: Page; label: string }[] = [
+  { id: "library", label: "Library" },
+  { id: "settings", label: "Settings" },
+];
+
 export function App() {
-  const [isInfoModalOpen, setIsInfoModalOpen] = useState<boolean>(false);
+  const [page, setPage] = useState<Page>("library");
   const mv = useMusicVarnisher();
 
   return (
@@ -16,73 +20,32 @@ export function App() {
       <main className={styles.card}>
         <header className={styles.header}>
           <h1 className={styles.title}>Music Varnisher</h1>
+          <nav className={styles.nav} aria-label="Pages">
+            {PAGES.map(({ id, label }) => (
+              <button
+                key={id}
+                type="button"
+                className={styles.navBtn}
+                aria-current={page === id ? "page" : undefined}
+                onClick={() => setPage(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
         </header>
 
-        <section className={styles.folderRow} aria-label="Source music folder">
-          <button
-            type="button"
-            className={styles.selectFolderBtn}
-            onClick={() => void mv.pickSourceFolder()}
-            disabled={mv.isBusy}
-          >
-            Select music folder
-          </button>
-          <span className={styles.folderPath}>{mv.sourceFolder}</span>
-          <InfoButton
-            label="About Music Varnisher"
-            onClick={() => setIsInfoModalOpen(true)}
-          />
-        </section>
+        {/* Only hidden, so that opened folders stay open when coming back */}
+        <div className={styles.pageContent} hidden={page !== "library"}>
+          <LibraryPage mv={mv} />
+        </div>
 
-        <GlobalSettingsSection
-          global={mv.global}
-          configPath={mv.configPath}
-          highlightDestination={mv.plan?.highlightDestination ?? false}
-          globalPrompt={mv.plan?.globalPrompt ?? null}
-          onTogglePlugin={mv.toggleGlobalPlugin}
-          onPickDestination={() => void mv.pickDestinationFolder()}
-        />
-
-        <SubfoldersSection
-          folderScan={mv.folderScan}
-          overrides={mv.overrides}
-          plan={mv.plan}
-          defaultDestination={mv.global.destinationFolder}
-          onUpdateField={mv.setSubfolderOverrideField}
-          onUpdateDestination={mv.setSubfolderDestinationOverride}
-          onUpdateTrack={mv.updatePlannedTrack}
-          baseline={mv.baseline}
-          reviewGroup={mv.reviewGroup}
-          reviewed={mv.reviewed}
-          onToggleReviewed={(folderId) => void mv.toggleReviewed(folderId)}
-        />
-
-        {mv.executeProgress && (
-          <div aria-live="polite">
-            <progress
-              value={mv.executeProgress.current}
-              max={Math.max(mv.executeProgress.total, 1)}
-            />
-            <span>
-              {mv.executeProgress.current}/{mv.executeProgress.total} — {mv.executeProgress.message}
-            </span>
+        {page === "settings" && (
+          <div className={styles.pageContent}>
+            <SettingsPage mv={mv} />
           </div>
         )}
-
-        <ActionFooter
-          statusMessage={mv.statusMessage}
-          errorMessage={mv.errorMessage}
-          isBusy={mv.isBusy}
-          hasPlan={mv.plan !== null}
-          onCalculateChanges={() => void mv.handleCalculateChanges()}
-          onExecutePlan={() => void mv.handleExecutePlan()}
-        />
       </main>
-
-      <InfoModal
-        isOpen={isInfoModalOpen}
-        onClose={() => setIsInfoModalOpen(false)}
-      />
     </div>
   );
 }

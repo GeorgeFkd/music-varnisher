@@ -9,7 +9,6 @@ import type {
   LoadedConfig,
   Plan,
   PlannedTrack,
-  PluginConfig,
 } from "../types/musicVarnisher.ts";
 
 export type { FolderScan };
@@ -44,12 +43,12 @@ export async function calculatePlan(
 export function removeArtistFromTracks(
   artist: string,
   tracks: PlannedTrack[],
-  plugins: PluginConfig[]
+  global: GlobalSettings
 ): Promise<PlannedTrack[]> {
   return invoke<PlannedTrack[]>("remove_artist_from_tracks", {
     artist,
     tracks,
-    plugins,
+    global,
   });
 }
 

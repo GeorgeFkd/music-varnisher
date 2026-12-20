@@ -1,0 +1,8 @@
+.errorBar {
+  padding: 0.7rem 0.9rem;
+  border-radius: 6px;
+  background-color: #fef2f2;
+  border: 1px solid #fecaca;
+  font-size: 0.88rem;
+  color: #991b1b;
+}

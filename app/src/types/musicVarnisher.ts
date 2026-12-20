@@ -28,6 +28,7 @@ export interface PluginConfig {
 export interface GlobalSettings {
   destinationFolder: string;
   plugins: PluginConfig[];
+  noiseWords: string[];
 }
 
 export interface AppConfig {
@@ -39,6 +40,7 @@ export interface LoadedConfig {
   path: string;
   config: AppConfig | null;
   error: string | null;
+  defaultNoiseWords: string[];
 }
 
 export interface FolderOverride {

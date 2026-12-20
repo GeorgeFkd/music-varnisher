@@ -33,6 +33,8 @@ const INITIAL_GLOBAL: GlobalSettings = {
     { name: "cover_art", enabled: true, options: ["cover.jpg", "unify_tracks"] },
     { name: "name_shortening", enabled: true, options: [] }
   ],
+  // The defaults come from the backend, together with the saved settings
+  noiseWords: [],
 };
 
 /** Saved settings win, but plugins added since they were saved get their defaults. */
@@ -56,6 +58,8 @@ function createDefaultOverride(): FolderOverride {
   };
 }
 
+export type MusicVarnisher = ReturnType<typeof useMusicVarnisher>;
+
 export function useMusicVarnisher() {
   const [sourceFolder, setSourceFolder] = useState<string>("");
   const [folderScan, setFolderScan] = useState<FolderScan | null>(null);
@@ -76,6 +80,7 @@ export function useMusicVarnisher() {
   const [baseline, setBaseline] = useState<Plan | null>(null);
 
   const [configPath, setConfigPath] = useState<string | null>(null);
+  const [defaultNoiseWords, setDefaultNoiseWords] = useState<string[]>([]);
   // Stays false if the config file is broken, so it doesn't get overwritten
   const [canSaveConfig, setCanSaveConfig] = useState<boolean>(false);
 
@@ -116,9 +121,11 @@ export function useMusicVarnisher() {
 
     async function restoreConfig() {
       try {
-        const { path, config, error } = await loadConfig();
+        const { path, config, error, defaultNoiseWords } = await loadConfig();
         if (cancelled) return;
         setConfigPath(path);
+        setDefaultNoiseWords(defaultNoiseWords);
+        setGlobal((prev) => ({ ...prev, noiseWords: defaultNoiseWords }));
         if (error) {
           setErrorMessage(
             `${error}. Using the default settings. Changes won't be remembered until the file is fixed or deleted and the app is restarted.`
@@ -180,6 +187,10 @@ export function useMusicVarnisher() {
     if (typeof selected === "string" && selected.length > 0) {
       setGlobal((prev) => ({ ...prev, destinationFolder: selected }));
     }
+  }
+
+  function setNoiseWords(noiseWords: string[]) {
+    setGlobal((prev) => ({ ...prev, noiseWords }));
   }
 
   function toggleGlobalPlugin(pluginName: string) {
@@ -374,7 +385,7 @@ export function useMusicVarnisher() {
       const cleaned = await removeArtistFromTracks(
         sub.artist,
         sub.tracks,
-        global.plugins
+        global
       );
       const renamed = sub.tracks
         .map((before, i) => ({ before, after: cleaned[i] }))
@@ -413,9 +424,11 @@ export function useMusicVarnisher() {
     baseline,
     executeProgress,
     configPath,
+    defaultNoiseWords,
     pickSourceFolder,
     pickDestinationFolder,
     toggleGlobalPlugin,
+    setNoiseWords,
     setSubfolderOverrideField,
     setSubfolderDestinationOverride,
     updatePlannedTrack,

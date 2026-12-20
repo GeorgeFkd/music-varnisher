@@ -1,3 +1,4 @@
+use music_varnisher::actions::name_shortener::default_noise_words;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -16,6 +17,9 @@ pub struct PluginConfig {
 pub struct GlobalSettings {
     pub destination_folder: String,
     pub plugins: Vec<PluginConfig>,
+    /// Missing in config files saved by older versions
+    #[serde(default = "default_noise_words")]
+    pub noise_words: Vec<String>,
 }
 
 /// What is remembered between runs.
@@ -34,6 +38,7 @@ pub struct LoadedConfig {
     /// `None` if nothing was saved yet or the file could not be read
     pub config: Option<AppConfig>,
     pub error: Option<String>,
+    pub default_noise_words: Vec<String>,
 }
 
 /// User-owned overrides and pinned values per subfolder hash ID.

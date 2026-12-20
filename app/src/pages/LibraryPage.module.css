@@ -1,0 +1,25 @@
+.folderRow {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.folderPath {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.selectFolderBtn {
+  padding: 0.55rem 1rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+  border: 1.5px solid #27272a;
+  border-radius: 6px;
+  background-color: #ffffff;
+  color: #18181b;
+  cursor: pointer;
+}
+
+.selectFolderBtn:hover {
+  background-color: #f4f4f5;
+}

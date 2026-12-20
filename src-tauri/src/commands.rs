@@ -38,15 +38,16 @@ pub async fn calculate_plan(req: CalculatePlanRequest) -> Result<Plan, String> {
 pub fn remove_artist_from_tracks(
     artist: String,
     tracks: Vec<PlannedTrack>,
-    plugins: Vec<PluginConfig>,
+    global: GlobalSettings,
 ) -> Vec<PlannedTrack> {
-    if !plugin_enabled(&plugins, "name_shortening") {
+    if !plugin_enabled(&global.plugins, "name_shortening") {
         return tracks;
     }
     tracks
         .into_iter()
         .map(|track| {
-            let target_name = NameShortener::shorten(&track.source_file, Some(&artist));
+            let target_name =
+                NameShortener::shorten(&track.source_file, Some(&artist), &global.noise_words);
             let folder = track
                 .target_relative_path
                 .rsplit_once('/')
@@ -215,7 +216,7 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
 
     // Source name -> shortened name, from the shortener's own plan
     let shortened: HashMap<String, String> = if shorten_enabled {
-        NameShortener::plan(&entries, Some(&artist))
+        NameShortener::plan(&entries, Some(&artist), &req.global.noise_words)
             .into_iter()
             .map(|p| (p.source_file_name, p.dest_file_name))
             .collect()
@@ -248,7 +249,7 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
                             .unwrap_or_default()
                     });
                     if shorten_enabled {
-                        clean_title(&original, Some(&artist))
+                        clean_title(&original, Some(&artist), &req.global.noise_words)
                     } else {
                         original
                     }
@@ -460,6 +461,7 @@ pub fn execute_plan_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use music_varnisher::actions::name_shortener::default_noise_words;
     use music_varnisher::backend::id3_wrapper::{
         set_artist_to, set_id3_album_name_to, set_title_to,
     };
@@ -486,6 +488,7 @@ mod tests {
                     options: vec![],
                 })
                 .to_vec(),
+            noise_words: default_noise_words(),
         };
         let calculate = |existing_plan| {
             calculate_plan_impl(CalculatePlanRequest {
@@ -502,11 +505,8 @@ mod tests {
         assert_eq!(sub.conflicts.len(), 1);
         sub.artist = "Metallica".to_owned();
         sub.album = "Album".to_owned();
-        sub.tracks = remove_artist_from_tracks(
-            sub.artist.clone(),
-            sub.tracks.clone(),
-            global.plugins.clone(),
-        );
+        sub.tracks =
+            remove_artist_from_tracks(sub.artist.clone(), sub.tracks.clone(), global.clone());
 
         // Recalculating must not bring the artist back
         let plan = calculate(Some(plan));
@@ -556,6 +556,7 @@ mod tests {
                             options: vec![],
                         })
                         .to_vec(),
+                    noise_words: default_noise_words(),
                 },
                 overrides: HashMap::new(),
                 existing_plan,
