@@ -1,0 +1,138 @@
+# Builds Music Varnisher for Linux (AppImage), macOS (dmg) and Windows (installer).
+#
+# - Pushing a tag like v0.2.0 builds all three and creates a *draft* release with them,
+#   to be checked and published by hand on GitHub.
+# - "Run workflow" on the Actions tab builds them without a release; the files are kept
+#   for a few days under the run's artifacts.
+#
+# One CPU architecture per system for now: x86_64 for Linux and Windows, Apple Silicon for
+# macOS. Another one is another line in the matrix of the build job.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check that the tag matches the version of the app
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but the version in src-tauri/tauri.conf.json is $version."
+            exit 1
+          fi
+
+      - name: Install the libraries Tauri needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Install the tools the tests make sound files with
+        run: sudo apt-get install -y sox lame
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci --prefix app
+      - run: npm --prefix app run lint
+      # The app needs the built frontend to compile
+      - run: npm --prefix app run build
+      - run: cargo test --workspace --locked
+
+  build:
+    name: Build (${{ matrix.name }})
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest supported Ubuntu, so the AppImage also runs on older systems
+          - name: Linux
+            os: ubuntu-22.04
+            files: target/release/bundle/appimage/*.AppImage
+          - name: macOS
+            os: macos-latest
+            files: target/release/bundle/dmg/*.dmg
+          - name: Windows
+            os: windows-latest
+            files: target/release/bundle/nsis/*-setup.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the libraries Tauri needs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci --prefix app
+
+      # What it builds comes from src-tauri/tauri.<system>.conf.json
+      - name: Build
+        shell: bash
+        run: app/node_modules/.bin/tauri build
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: music-varnisher-${{ matrix.name }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+          # Only until the release has them, to save storage
+          retention-days: 3
+
+  release:
+    name: Draft release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l dist
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --generate-notes \
+            --title "Music Varnisher $GITHUB_REF_NAME"
