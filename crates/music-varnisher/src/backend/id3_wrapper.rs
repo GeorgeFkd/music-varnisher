@@ -3,13 +3,14 @@ use std::{path::Path, sync::Arc};
 use id3::{
     Tag, TagLike, Version,
     frame::{
-        Comment, Lyrics as LyricsFrame, Picture, PictureType, SynchronisedLyrics,
+        Comment, ExtendedText, Lyrics as LyricsFrame, Picture, PictureType, SynchronisedLyrics,
         SynchronisedLyricsType, TimestampFormat,
     },
 };
 
 use crate::backend::{
     cover::{Cover, CoverInfo, describe_cover},
+    loudness::{ReplayGain, parse_gain},
     lyrics::{Lyrics, LyricsState},
 };
 
@@ -85,6 +86,41 @@ fn set_lyrics(tag: &mut Tag, lyrics: &Lyrics) {
     }
 }
 
+const ALBUM_GAIN: &str = "REPLAYGAIN_ALBUM_GAIN";
+const ALBUM_PEAK: &str = "REPLAYGAIN_ALBUM_PEAK";
+const TRACK_GAIN: &str = "REPLAYGAIN_TRACK_GAIN";
+const TRACK_PEAK: &str = "REPLAYGAIN_TRACK_PEAK";
+
+/// Programs write the names in different cases.
+fn find_extended_text<'a>(tag: &'a Tag, name: &str) -> Option<&'a str> {
+    tag.extended_texts()
+        .find(|t| t.description.eq_ignore_ascii_case(name))
+        .map(|t| t.value.as_str())
+}
+
+/// In hundredths of a dB
+fn find_gain(tag: &Tag, name: &str) -> Option<i32> {
+    find_extended_text(tag, name).and_then(parse_gain)
+}
+
+/// Replaces the gain and peak called `gain_name` and `peak_name`, whatever their case.
+fn set_gain(tag: &mut Tag, gain: &ReplayGain, gain_name: &str, peak_name: &str) {
+    for (name, value) in [(gain_name, gain.gain_text()), (peak_name, gain.peak_text())] {
+        let old: Vec<String> = tag
+            .extended_texts()
+            .filter(|t| t.description.eq_ignore_ascii_case(name))
+            .map(|t| t.description.clone())
+            .collect();
+        for description in old {
+            tag.remove_extended_text(Some(&description), None);
+        }
+        tag.add_frame(ExtendedText {
+            description: name.to_owned(),
+            value,
+        });
+    }
+}
+
 /// `None` if the track has no cover.
 pub fn read_cover_data(file: &Path) -> Result<Option<Vec<u8>>, ErrorType> {
     let tag = Tag::read_from_path(file)?;
@@ -98,6 +134,10 @@ pub struct TrackTags {
     pub number: Option<TrackNumber>,
     pub cover: Option<CoverInfo>,
     pub lyrics: LyricsState,
+    /// ReplayGain of the album, in hundredths of a dB
+    pub album_gain: Option<i32>,
+    /// ReplayGain of the track on its own, in hundredths of a dB
+    pub track_gain: Option<i32>,
 }
 
 /// Reads the file only once. No tag at all is fine, an error means that it is broken.
@@ -114,6 +154,8 @@ pub fn read_track_tags(file: &Path) -> Result<TrackTags, ErrorType> {
         number: tag.track().and_then(|n| TrackNumber::try_from(n).ok()),
         cover: find_cover(&tag).map(|p| describe_cover(&p.data)),
         lyrics: find_lyrics_state(&tag),
+        album_gain: find_gain(&tag, ALBUM_GAIN),
+        track_gain: find_gain(&tag, TRACK_GAIN),
     })
 }
 
@@ -128,6 +170,8 @@ pub struct TagChanges {
     pub cover: Option<Arc<Cover>>,
     /// Replaces all the lyrics of the file
     pub lyrics: Option<Lyrics>,
+    pub album_gain: Option<ReplayGain>,
+    pub track_gain: Option<ReplayGain>,
 }
 
 impl TagChanges {
@@ -156,6 +200,12 @@ pub fn write_tag_changes(file: &Path, changes: &TagChanges) -> Result<(), ErrorT
     }
     if let Some(lyrics) = &changes.lyrics {
         set_lyrics(&mut tag, lyrics);
+    }
+    if let Some(gain) = &changes.album_gain {
+        set_gain(&mut tag, gain, ALBUM_GAIN, ALBUM_PEAK);
+    }
+    if let Some(gain) = &changes.track_gain {
+        set_gain(&mut tag, gain, TRACK_GAIN, TRACK_PEAK);
     }
     write_tag(&tag, file)
 }
@@ -253,6 +303,71 @@ pub fn set_title_to(file: &Path, title: &str) -> Result<String, ErrorType> {
 mod tests {
     use super::*;
     use crate::backend::cover::{test_image, to_cover};
+
+    #[test]
+    fn album_gain_replaces_the_old_one_only() {
+        let name = format!("varnisher-album-gain-{}.mp3", std::process::id());
+        let file = std::env::temp_dir().join(name);
+        let audio = b"\xff\xfbAUDIO";
+        let mut tag = Tag::new();
+        tag.set_title("Song");
+        for (description, value) in [
+            ("replaygain_album_gain", "+1.00 dB"),
+            ("REPLAYGAIN_TRACK_GAIN", "-3.00 dB"),
+        ] {
+            tag.add_frame(ExtendedText {
+                description: description.to_owned(),
+                value: value.to_owned(),
+            });
+        }
+        std::fs::write(&file, audio).unwrap();
+        tag.write_to_path(&file, Version::Id3v24).unwrap();
+        assert_eq!(read_track_tags(&file).unwrap().album_gain, Some(100));
+
+        let gain = ReplayGain {
+            gain_hundredths: -652,
+            peak_millionths: 988_312,
+        };
+        let changes = TagChanges {
+            album_gain: Some(gain),
+            ..Default::default()
+        };
+        write_tag_changes(&file, &changes).unwrap();
+        let tag = Tag::read_from_path(&file).unwrap();
+        let mut texts: Vec<(&str, &str)> = tag
+            .extended_texts()
+            .map(|t| (t.description.as_str(), t.value.as_str()))
+            .collect();
+        texts.sort();
+        assert_eq!(
+            texts,
+            [
+                ("REPLAYGAIN_ALBUM_GAIN", "-6.52 dB"),
+                ("REPLAYGAIN_ALBUM_PEAK", "0.988312"),
+                ("REPLAYGAIN_TRACK_GAIN", "-3.00 dB"),
+            ]
+        );
+        assert_eq!(tag.title(), Some("Song"));
+        let tags = read_track_tags(&file).unwrap();
+        assert_eq!((tags.album_gain, tags.track_gain), (Some(-652), Some(-300)));
+
+        let changes = TagChanges {
+            track_gain: Some(ReplayGain {
+                gain_hundredths: 120,
+                peak_millionths: 500_000,
+            }),
+            ..Default::default()
+        };
+        write_tag_changes(&file, &changes).unwrap();
+        let tag = Tag::read_from_path(&file).unwrap();
+        assert_eq!(find_extended_text(&tag, TRACK_GAIN), Some("1.20 dB"));
+        assert_eq!(find_extended_text(&tag, TRACK_PEAK), Some("0.500000"));
+        assert_eq!(find_extended_text(&tag, ALBUM_GAIN), Some("-6.52 dB"));
+        assert_eq!(tag.extended_texts().count(), 4);
+        let bytes = std::fs::read(&file).unwrap();
+        assert!(bytes.ends_with(audio));
+        std::fs::remove_file(&file).unwrap();
+    }
 
     #[test]
     fn lyrics_are_written_to_both_tags() {

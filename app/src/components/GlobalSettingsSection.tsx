@@ -116,14 +116,36 @@ export function GlobalSettingsSection({
               <span>Track Sorting</span>
             </label>
 
-            <label className={styles.checkboxLabel}>
-              <input
-                type="checkbox"
-                checked={isPluginEnabled("volume_normalisation", false)}
-                onChange={() => onTogglePlugin("volume_normalisation")}
-              />
-              <span>Volume Normalisation</span>
-            </label>
+            <div className={styles.actionWithNote}>
+              <label className={styles.checkboxLabel}>
+                <input
+                  type="checkbox"
+                  checked={isPluginEnabled("volume_normalisation", false)}
+                  onChange={() => onTogglePlugin("volume_normalisation")}
+                />
+                <span>Even out volume (ReplayGain)</span>
+              </label>
+              <span className={styles.helperNote}>
+                (adds album volume tags that players like foobar2000, mpv, VLC
+                and Strawberry use; the audio is not changed)
+              </span>
+            </div>
+
+            <div className={`${styles.actionWithNote} ${styles.nestedAction}`}>
+              <label className={styles.checkboxLabel}>
+                <input
+                  type="checkbox"
+                  checked={isPluginEnabled("track_volume", true)}
+                  disabled={!isPluginEnabled("volume_normalisation", false)}
+                  onChange={() => onTogglePlugin("track_volume")}
+                />
+                <span>Also add track volume tags</span>
+              </label>
+              <span className={styles.helperNote}>
+                (for the player&apos;s track mode, which makes every song
+                equally loud; album mode keeps quiet songs quiet)
+              </span>
+            </div>
 
             <div className={styles.actionWithNote}>
               <label className={styles.checkboxLabel}>

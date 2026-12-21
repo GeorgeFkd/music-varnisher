@@ -3,14 +3,16 @@ import {
   lookUpAlbum,
   lookUpCover,
   lookUpLyrics,
+  measureVolume,
 } from "../api/musicVarnisher.ts";
 import type {
   CoverOption,
   LyricsQuery,
   LyricsRef,
+  MeasuredGain,
 } from "../types/musicVarnisher.ts";
 
-export type LookupKind = "album" | "cover" | "lyrics";
+export type LookupKind = "album" | "cover" | "lyrics" | "volume";
 
 interface Answer {
   /** Passes the result on, null if nothing was found */
@@ -50,6 +52,12 @@ function keyOf(kind: LookupKind, id: string): string {
   return `${kind}:${id}`;
 }
 
+/** As in "−6.52 dB" */
+export function formatGain(hundredths: number): string {
+  const sign = hundredths < 0 ? "−" : "+";
+  return `${sign}${(Math.abs(hundredths) / 100).toFixed(2)} dB`;
+}
+
 export function lookupState(
   states: LookupStates,
   kind: LookupKind,
@@ -62,8 +70,11 @@ export function lookupState(
  * Looks up albums, covers and lyrics online one by one in the background, as the service allows only
  * about one search per second. Results are reported as they arrive, more can be added while it
  * is running, and it can be stopped at any time.
+ *
+ * Measuring the volume uses a queue of its own, as it doesn't wait for a service. `onCancel`
+ * stops the work that is still running in the background.
  */
-export function useAlbumLookups(cacheFile: string) {
+export function useAlbumLookups(cacheFile: string, onCancel?: () => void) {
   const [states, setStates] = useState<LookupStates>({});
   const [progress, setProgress] = useState<LookupProgress | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -76,6 +87,7 @@ export function useAlbumLookups(cacheFile: string) {
 
   /** Stops, and forgets everything except for what was already found. */
   function cancel() {
+    if (isRunning.current) onCancel?.();
     currentRun.current += 1;
     isRunning.current = false;
     queue.current = [];
@@ -257,8 +269,34 @@ export function useAlbumLookups(cacheFile: string) {
     );
   }
 
+  /** All songs of a folder are measured together. */
+  function measureVolumes(
+    owner: string,
+    parentFolder: string,
+    folders: { id: string; name: string }[],
+    onMeasured: (id: string, measured: MeasuredGain) => void
+  ) {
+    enqueue(
+      folders.map(({ id, name }) => ({
+        kind: "volume",
+        id,
+        label: name,
+        look: async () => {
+          const measured = await measureVolume(owner, parentFolder, name);
+          return {
+            apply: measured ? () => onMeasured(id, measured) : null,
+            message: measured ? formatGain(measured.gain.gainHundredths) : "stopped",
+            serviceFailed: false,
+            cacheProblem: null,
+          };
+        },
+      }))
+    );
+  }
+
   return {
     states,
+    measureVolumes,
     progress,
     problem,
     findAlbums,

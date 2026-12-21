@@ -4,3 +4,13 @@ members = [
   "src-tauri",
   "crates/music-varnisher"
 ]
+
+# Decoding and measuring the loudness of songs is far too slow without optimisations
+[profile.dev.package.symphonia-core]
+opt-level = 3
+
+[profile.dev.package.symphonia-bundle-mp3]
+opt-level = 3
+
+[profile.dev.package.ebur128]
+opt-level = 3

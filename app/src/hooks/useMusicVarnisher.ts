@@ -8,6 +8,7 @@ import {
   loadConfig,
   removeArtistFromTracks,
   saveConfig,
+  stopMeasuringVolume,
   type FolderScan,
 } from "../api/musicVarnisher.ts";
 import { useAlbumLookups } from "./useAlbumLookups.ts";
@@ -18,6 +19,7 @@ import type {
   CoverChoice,
   CoverOption,
   LyricsRef,
+  MeasuredGain,
   Plan,
   PlannedSubfolder,
   PlannedTrack,
@@ -30,6 +32,7 @@ const INITIAL_GLOBAL: GlobalSettings = {
     { name: "album_lookup", enabled: false, options: [] },
     { name: "track_sorting", enabled: true, options: [] },
     { name: "volume_normalisation", enabled: false, options: [] },
+    { name: "track_volume", enabled: true, options: [] },
     { name: "cover_art", enabled: true, options: ["cover.jpg", "unify_tracks"] },
     { name: "cover_lookup", enabled: false, options: [] },
     { name: "lyrics_lookup", enabled: false, options: [] },
@@ -51,6 +54,14 @@ function withDefaults(saved: GlobalSettings): GlobalSettings {
 
 export function isPluginOn(global: GlobalSettings, name: string): boolean {
   return global.plugins.some((p) => p.name === name && p.enabled);
+}
+
+/** Volume tags for each song on its own as well, besides the ones of the album. */
+export function usesTrackVolume(global: GlobalSettings): boolean {
+  return (
+    isPluginOn(global, "volume_normalisation") &&
+    isPluginOn(global, "track_volume")
+  );
 }
 
 function needsReview(sub: PlannedSubfolder): boolean {
@@ -113,6 +124,16 @@ function withChosenCover(
   };
 }
 
+/** Measuring on this page doesn't stop when the Repair page stops its own */
+const MEASURING_OWNER = "library";
+
+function withMeasuredGain(
+  sub: PlannedSubfolder,
+  measuredGain: MeasuredGain
+): PlannedSubfolder {
+  return sub.needsVolume ? { ...sub, measuredGain } : sub;
+}
+
 /** Adds lyrics that were found online, unless the song got another name by now. */
 function withFoundLyrics(
   sub: PlannedSubfolder,
@@ -135,6 +156,16 @@ function withFoundLyrics(
 /** Fills in an album that was found online, unless there is one by now. */
 function withFoundAlbum(sub: PlannedSubfolder, album: string): PlannedSubfolder {
   return sub.album.trim() ? sub : { ...sub, album };
+}
+
+/** Leaves out the folders the user chose to ignore. */
+function withoutIgnored(plan: Plan, ignored: Record<string, boolean>): Plan {
+  return {
+    ...plan,
+    subfolders: Object.fromEntries(
+      Object.entries(plan.subfolders).filter(([id]) => !ignored[id])
+    ),
+  };
 }
 
 function createDefaultOverride(): FolderOverride {
@@ -169,6 +200,8 @@ export function useMusicVarnisher() {
     Record<string, { before: PlannedTrack; after: PlannedTrack }[]>
   >({});
   const [baseline, setBaseline] = useState<Plan | null>(null);
+  // Folders that are left out of calculating, lookups and executing
+  const [ignoredFolders, setIgnoredFolders] = useState<Record<string, boolean>>({});
   // For lookups, which finish long after they were started
   const latestPlan = useRef<Plan | null>(null);
   useEffect(() => {
@@ -184,6 +217,10 @@ export function useMusicVarnisher() {
   const [albumCacheFile, setAlbumCacheFile] = useState<string>("");
   const [officialVideosFile, setOfficialVideosFile] = useState<string>("");
   const lookups = useAlbumLookups(albumCacheFile);
+  const measuring = useAlbumLookups(
+    albumCacheFile,
+    () => void stopMeasuringVolume(MEASURING_OWNER)
+  );
 
   const [configPath, setConfigPath] = useState<string | null>(null);
   const [defaultNoiseWords, setDefaultNoiseWords] = useState<string[]>([]);
@@ -306,6 +343,7 @@ export function useMusicVarnisher() {
     setReviewGroup({});
     setReviewed({});
     setRenamedTracks({});
+    setIgnoredFolders({});
     await scanFolder(selected);
   }
 
@@ -433,6 +471,26 @@ export function useMusicVarnisher() {
     });
   }
 
+  /** Measures the albums whose songs don't all have the same volume tags. */
+  function measureMissingVolumes(subfolders: PlannedSubfolder[]) {
+    if (!isPluginOn(global, "volume_normalisation")) return;
+    const folders = subfolders
+      .filter((sub) => sub.needsVolume && !sub.measuredGain)
+      .map(({ id, name }) => ({ id, name }));
+    measuring.measureVolumes(
+      MEASURING_OWNER,
+      sourceFolder,
+      folders,
+      (id, measured) => {
+        const fill = (prev: Plan | null) =>
+          withSubfolder(prev, id, (sub) => withMeasuredGain(sub, measured));
+        setPlan(fill);
+        // Also there, as it isn't an edit of the user
+        setBaseline(fill);
+      }
+    );
+  }
+
   function setSubfolderDestinationOverride(
     folderId: string,
     destinationFolder: string | null
@@ -488,9 +546,13 @@ export function useMusicVarnisher() {
 
     setErrorMessage(null);
     lookups.reset();
+    measuring.reset();
     setIsBusy(true);
     try {
-      const nextPlan = await calculatePlan(sourceFolder, global, overrides, plan);
+      const nextPlan = withoutIgnored(
+        await calculatePlan(sourceFolder, global, overrides, plan),
+        ignoredFolders
+      );
       setPlan(nextPlan);
       setBaseline(nextPlan);
       setReviewGroup(
@@ -526,6 +588,7 @@ export function useMusicVarnisher() {
       findMissingCovers(subfolders);
       // The others are looked up once their names are settled
       findMissingLyrics(subfolders.filter((s) => !s.needsReview));
+      measureMissingVolumes(subfolders);
     } catch (err) {
       setErrorMessage(String(err));
       setStatusMessage("Failed to calculate plan.");
@@ -539,6 +602,8 @@ export function useMusicVarnisher() {
 
     setErrorMessage(null);
     setIsBusy(true);
+    // Folders that are not measured yet get no volume tags
+    measuring.cancel();
     try {
       const result = await executePlan(
         sourceFolder,
@@ -554,6 +619,40 @@ export function useMusicVarnisher() {
     } finally {
       setIsBusy(false);
     }
+  }
+
+  /** Newly ignored folders leave the plan, and their lookups stop. */
+  function changeIgnoredFolders(next: Record<string, boolean>) {
+    for (const id of Object.keys(next)) {
+      if (!next[id] || ignoredFolders[id]) continue;
+      lookups.skip("album", id);
+      lookups.skip("cover", id);
+      lookups.skip("lyrics", id);
+      measuring.skip("volume", id);
+    }
+    setIgnoredFolders(next);
+    const drop = (prev: Plan | null) => prev && withoutIgnored(prev, next);
+    setPlan(drop);
+    setBaseline(drop);
+  }
+
+  function setFolderIgnored(folderId: string, isIgnored: boolean) {
+    changeIgnoredFolders({ ...ignoredFolders, [folderId]: isIgnored });
+  }
+
+  function ignoreAllFoldersBut(folderId: string) {
+    const ids = folderScan?.result.folders.map((f) => f.id) ?? [];
+    changeIgnoredFolders(
+      Object.fromEntries(ids.map((id) => [id, id !== folderId]))
+    );
+  }
+
+  function ignoreOnlyFolder(folderId: string) {
+    changeIgnoredFolders({ [folderId]: true });
+  }
+
+  function includeAllFolders() {
+    changeIgnoredFolders({});
   }
 
   /** Swaps the names of tracks, unless the title was edited in the meantime. */
@@ -652,11 +751,17 @@ export function useMusicVarnisher() {
     reviewed,
     reviewGroup,
     baseline,
+    ignoredFolders,
+    setFolderIgnored,
+    ignoreAllFoldersBut,
+    ignoreOnlyFolder,
+    includeAllFolders,
     executeProgress,
     configPath,
     albumCacheFile,
     officialVideosFile,
     lookups,
+    measuring,
     repairLibraryFolder,
     repairDestinationFolder,
     setRepairLibraryFolder,

@@ -2,6 +2,7 @@ use music_varnisher::actions::cover_art::{CoverChoice, CoverOption, CoverReport}
 use music_varnisher::actions::library_repair::{FolderReport, LyricsQuery, RepairDecisions};
 use music_varnisher::actions::name_shortener::default_noise_words;
 use music_varnisher::backend::cover::CoverRef;
+use music_varnisher::backend::loudness::MeasuredGain;
 use music_varnisher::backend::lyrics::{LyricsRef, LyricsState};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -149,6 +150,12 @@ pub struct PlannedSubfolder {
     pub needs_lookup: bool,
     /// `None` if covers are not handled
     pub cover: Option<CoverReport>,
+    /// The songs don't all have the same album volume tags, so they should be measured
+    #[serde(default)]
+    pub needs_volume: bool,
+    /// Of all songs together, set by the UI
+    #[serde(default)]
+    pub measured_gain: Option<MeasuredGain>,
 }
 
 /// Calculated, UI-editable execution plan produced by `calculate_plan`
@@ -204,6 +211,9 @@ pub struct CheckLibraryRequest {
     pub noise_words: Vec<String>,
     /// Use the "T001-" form for all file names
     pub uniform_names: bool,
+    /// Also write the volume tags of each track on its own
+    #[serde(default)]
+    pub track_volume: bool,
     /// What was decided so far, by folder name. Empty for a new check.
     pub decisions: HashMap<String, RepairDecisions>,
 }
@@ -216,6 +226,9 @@ pub struct CheckFolderRequest {
     pub noise_words: Vec<String>,
     /// Use the "T001-" form for all file names
     pub uniform_names: bool,
+    /// Also write the volume tags of each track on its own
+    #[serde(default)]
+    pub track_volume: bool,
     pub decisions: RepairDecisions,
 }
 
@@ -245,6 +258,9 @@ pub struct RepairRequest {
     pub noise_words: Vec<String>,
     /// Use the "T001-" form for all file names
     pub uniform_names: bool,
+    /// Also write the volume tags of each track on its own
+    #[serde(default)]
+    pub track_volume: bool,
     /// By folder name. Folders that are not in here stay as they are.
     pub decisions: HashMap<String, RepairDecisions>,
     /// Where tracks are remembered that were official videos

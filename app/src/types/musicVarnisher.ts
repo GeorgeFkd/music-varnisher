@@ -65,7 +65,8 @@ export type FixKind =
   | "titles"
   | "fileNames"
   | "numbers"
-  | "lyrics";
+  | "lyrics"
+  | "volume";
 export type NumberSource = "tags" | "fileNames" | "alphabetical";
 
 export type CoverSource =
@@ -123,6 +124,27 @@ export interface LyricsLookup {
   serviceFailed: boolean;
 }
 
+/** Whole numbers, so values can be compared exactly */
+export interface ReplayGain {
+  gainHundredths: number;
+  peakMillionths: number;
+}
+
+export interface MeasuredFile {
+  name: string;
+  size: number;
+  modifiedSecs: number;
+  modifiedNanos: number;
+}
+
+/** The album gain of all songs of a folder, with the files as they were measured */
+export interface MeasuredGain {
+  gain: ReplayGain;
+  files: MeasuredFile[];
+  /** Of each song on its own, in the order of the files. Null for a silent song. */
+  tracks: (ReplayGain | null)[];
+}
+
 export interface RepairDecisions {
   kind: FolderKind | null;
   artist: string | null;
@@ -132,6 +154,7 @@ export interface RepairDecisions {
   cover: CoverChoice | null;
   onlineCover: CoverOption | null;
   onlineLyrics: Record<string, LyricsRef>;
+  measuredGain: MeasuredGain | null;
   skipped: FixKind[];
 }
 
@@ -155,6 +178,8 @@ export interface FolderReport {
   isAlbumMissing: boolean;
   coverQuery: { artist: string; album: string } | null;
   lyricsQueries: LyricsQuery[];
+  needsVolume: boolean;
+  volumeProblem: string | null;
   unreadable: string[];
   fixes: Fix[];
 }
@@ -233,6 +258,9 @@ export interface PlannedSubfolder {
   conflicts: TagConflict[];
   needsLookup: boolean;
   cover: CoverReport | null;
+  /** The songs don't all have the same album volume tags */
+  needsVolume: boolean;
+  measuredGain: MeasuredGain | null;
 }
 
 export interface Plan {

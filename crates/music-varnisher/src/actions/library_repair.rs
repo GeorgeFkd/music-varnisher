@@ -21,6 +21,7 @@ use crate::{
     backend::{
         cover::{CoverInfo, CoverRef},
         id3_wrapper::{TagChanges, TrackNumber, read_track_tags},
+        loudness::{MeasuredGain, ReplayGain, format_gain},
         lyrics::{LyricsRef, LyricsState},
     },
     is_audio_and_supported,
@@ -45,6 +46,7 @@ pub enum FixKind {
     FileNames,
     Numbers,
     Lyrics,
+    Volume,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +73,8 @@ pub struct RepairDecisions {
     pub online_cover: Option<CoverOption>,
     /// Downloaded ones, by file name
     pub online_lyrics: BTreeMap<String, LyricsRef>,
+    /// Of all songs together
+    pub measured_gain: Option<MeasuredGain>,
     pub skipped: Vec<FixKind>,
 }
 
@@ -124,6 +128,10 @@ pub struct FolderReport {
     pub cover_query: Option<CoverQuery>,
     /// Tracks without timed lyrics, to look for them online
     pub lyrics_queries: Vec<LyricsQuery>,
+    /// The songs don't all have the same album volume tags, so they should be measured
+    pub needs_volume: bool,
+    /// Why the measured volume can't be used
+    pub volume_problem: Option<String>,
     /// Files with broken tags. They are ignored and stay as they are.
     pub unreadable: Vec<String>,
     /// Empty if the folder is fine
@@ -165,6 +173,8 @@ struct Track {
     tag_number: Option<TrackNumber>,
     cover: Option<CoverInfo>,
     lyrics: LyricsState,
+    album_gain: Option<i32>,
+    track_gain: Option<i32>,
 }
 
 const MISSING: &str = "–";
@@ -205,6 +215,8 @@ fn load_tracks(dir: &Path) -> io::Result<(Vec<Track>, Vec<String>)> {
             tag_number: tags.number,
             cover: tags.cover,
             lyrics: tags.lyrics,
+            album_gain: tags.album_gain,
+            track_gain: tags.track_gain,
         });
     }
     split_number_prefixes(&mut tracks);
@@ -254,6 +266,7 @@ pub fn check_folder(
     decisions: &RepairDecisions,
     noise: &[String],
     uniform_names: bool,
+    track_gain: bool,
 ) -> io::Result<FolderRepair> {
     let (tracks, unreadable) = load_tracks(dir)?;
     let kind = decisions.kind.unwrap_or_else(|| guess_kind(&tracks));
@@ -418,6 +431,44 @@ pub fn check_folder(
         .collect();
     fixes.extend(lyrics_fix(&tracks, &new_lyrics));
 
+    let needs_volume = needs_volume(
+        tracks.iter().map(|t| (t.album_gain, t.track_gain)),
+        track_gain,
+    );
+    // Files with broken tags were measured as well, as they belong to the album
+    let all_files: Vec<&str> = tracks
+        .iter()
+        .map(|t| t.file_name.as_str())
+        .chain(unreadable.iter().map(String::as_str))
+        .collect();
+    let (new_gain, volume_problem) = match &decisions.measured_gain {
+        Some(measured) if needs_volume => match measured.is_current(dir, &all_files) {
+            true => (Some(measured), None),
+            false => (
+                None,
+                Some("songs were changed since it was measured".to_owned()),
+            ),
+        },
+        _ => (None, None),
+    };
+    let new_gains: Vec<VolumeChange> = tracks
+        .iter()
+        .map(|track| VolumeChange {
+            album: new_gain
+                .as_ref()
+                .map(|m| m.gain)
+                .filter(|g| track.album_gain != Some(g.gain_hundredths)),
+            track: new_gain
+                .as_ref()
+                .filter(|_| track_gain)
+                .and_then(|m| m.track_gain(&track.file_name))
+                .filter(|g| track.track_gain != Some(g.gain_hundredths)),
+        })
+        .collect();
+    if new_gain.is_some() {
+        fixes.extend(volume_fix(&tracks, &new_gains, track_gain));
+    }
+
     for fix in &mut fixes {
         let is_kept = fix.cover.as_ref().is_some_and(|c| c.is_kept);
         fix.enabled = !fix.needs_choice && !is_kept && is_enabled(fix.kind);
@@ -437,6 +488,8 @@ pub fn check_folder(
                 number: track.tag_number,
                 cover: None,
                 lyrics: None,
+                album_gain: None,
+                track_gain: None,
             },
             tags: TagChanges {
                 artist: different(&new_artist, &track.artist),
@@ -445,6 +498,8 @@ pub fn check_folder(
                 number: new_numbers[i].filter(|_| new_numbers[i] != track.tag_number),
                 cover: None,
                 lyrics: None,
+                album_gain: new_gains[i].album.filter(|_| is_enabled(FixKind::Volume)),
+                track_gain: new_gains[i].track.filter(|_| is_enabled(FixKind::Volume)),
             },
             gets_cover: new_cover.as_ref().is_some_and(|c| gets_cover(track, c)),
             lyrics: new_lyrics[i]
@@ -460,6 +515,8 @@ pub fn check_folder(
             is_album_missing,
             cover_query,
             lyrics_queries,
+            needs_volume: needs_volume && !tracks.is_empty(),
+            volume_problem,
             unreadable,
             fixes,
         },
@@ -508,6 +565,80 @@ fn lyrics_fix(tracks: &[Track], new_lyrics: &[Option<&LyricsRef>]) -> Option<Fix
     let mut fix = new_fix(FixKind::Lyrics, problem);
     fix.changes = changes;
     Some(fix)
+}
+
+/// True if the songs should be measured: they don't all have the same album gain, or, with
+/// `track_gain`, some have no track gain. Takes the album and track gain of each song.
+pub fn needs_volume(
+    gains: impl IntoIterator<Item = (Option<i32>, Option<i32>)>,
+    track_gain: bool,
+) -> bool {
+    let mut first_album = None;
+    gains.into_iter().enumerate().any(|(i, (album, track))| {
+        if i == 0 {
+            first_album = album;
+        }
+        album.is_none() || album != first_album || (track_gain && track.is_none())
+    })
+}
+
+/// The new gains of a song, `None` where it stays as it is.
+struct VolumeChange {
+    album: Option<ReplayGain>,
+    track: Option<ReplayGain>,
+}
+
+fn volume_fix(tracks: &[Track], new: &[VolumeChange], track_gain: bool) -> Option<Fix> {
+    let text = |gain: Option<i32>| gain.map_or(MISSING.to_owned(), format_gain);
+    let line = |track: &Track, album: Option<i32>, track_value: Option<i32>| match track_gain {
+        true => format!(
+            "{}: album {}, track {}",
+            track.file_name,
+            text(album),
+            text(track_value)
+        ),
+        false => format!("{}: {}", track.file_name, text(album)),
+    };
+    let changes: Vec<Change> = tracks
+        .iter()
+        .zip(new)
+        .filter(|(_, new)| new.album.is_some() || new.track.is_some())
+        .map(|(t, new)| Change {
+            before: line(t, t.album_gain, t.track_gain),
+            after: line(
+                t,
+                new.album.map_or(t.album_gain, |g| Some(g.gain_hundredths)),
+                new.track.map_or(t.track_gain, |g| Some(g.gain_hundredths)),
+            ),
+        })
+        .collect();
+
+    let mut problems = Vec::new();
+    let without = tracks.iter().filter(|t| t.album_gain.is_none()).count();
+    let first = tracks.first().and_then(|t| t.album_gain);
+    match without {
+        0 if tracks.iter().any(|t| t.album_gain != first) => {
+            problems.push("The songs have different album volume tags.".to_owned())
+        }
+        0 => {}
+        n if n == tracks.len() => {
+            problems.push("No song has album volume tags (ReplayGain).".to_owned())
+        }
+        n => problems.push(format!(
+            "{n} song(s) have no album volume tags (ReplayGain)."
+        )),
+    }
+    let without = tracks.iter().filter(|t| t.track_gain.is_none()).count();
+    match without {
+        0 => {}
+        _ if !track_gain => {}
+        n if n == tracks.len() => problems.push("No song has track volume tags.".to_owned()),
+        n => problems.push(format!("{n} song(s) have no track volume tags.")),
+    }
+
+    let mut fix = new_fix(FixKind::Volume, problems.join(" "));
+    fix.changes = changes;
+    (!fix.changes.is_empty()).then_some(fix)
 }
 
 /// `None` if there is nothing to do, or nothing that could be done.
@@ -838,12 +969,12 @@ mod tests {
 
     fn check(dir: &TempDir, decisions: &RepairDecisions) -> FolderRepair {
         let noise = default_noise_words();
-        check_folder(&dir.0.join("Folder"), decisions, &noise, false).unwrap()
+        check_folder(&dir.0.join("Folder"), decisions, &noise, false, false).unwrap()
     }
 
     fn check_uniform(dir: &TempDir, decisions: &RepairDecisions) -> FolderRepair {
         let noise = default_noise_words();
-        check_folder(&dir.0.join("Folder"), decisions, &noise, true).unwrap()
+        check_folder(&dir.0.join("Folder"), decisions, &noise, true, false).unwrap()
     }
 
     fn kinds(repair: &FolderRepair) -> Vec<FixKind> {
@@ -856,6 +987,173 @@ mod tests {
             .iter()
             .map(|t| t.target_name.as_str())
             .collect()
+    }
+
+    #[test]
+    fn songs_without_the_same_album_volume_get_the_measured_one() {
+        use crate::backend::loudness::MeasuredFile;
+        let dir = folder(
+            "repair-volume",
+            &[
+                ("01. One.mp3", "A", "B", "One", 1),
+                ("02. Two.mp3", "A", "B", "Two", 2),
+            ],
+        );
+        let path = dir.0.join("Folder");
+        let files = ["01. One.mp3", "02. Two.mp3"];
+        let gain = ReplayGain {
+            gain_hundredths: -652,
+            peak_millionths: 988_312,
+        };
+        let measure = || MeasuredGain {
+            gain,
+            files: files.map(|f| MeasuredFile::read(&path, f).unwrap()).into(),
+            tracks: vec![None, None],
+        };
+        let volume = |decisions: &RepairDecisions| {
+            let repair = check(&dir, decisions);
+            let report = &repair.report;
+            let fix = report.fixes.iter().find(|f| f.kind == FixKind::Volume);
+            let tags: Vec<_> = repair.tracks.iter().map(|t| t.tags.album_gain).collect();
+            let problem = fix.map(|f| f.problem.clone());
+            (
+                report.needs_volume,
+                problem,
+                tags,
+                report.volume_problem.is_some(),
+            )
+        };
+
+        // Measured later, in the background
+        let none = RepairDecisions::default();
+        assert_eq!(volume(&none), (true, None, vec![None, None], false));
+
+        let mut decisions = RepairDecisions {
+            measured_gain: Some(measure()),
+            ..Default::default()
+        };
+        let problem = Some("No song has album volume tags (ReplayGain).".to_owned());
+        let all = vec![Some(gain); 2];
+        assert_eq!(volume(&decisions), (true, problem, all, false));
+        decisions.skipped = vec![FixKind::Volume];
+        assert_eq!(volume(&decisions).2, [None, None]);
+
+        // One song is done, and both were changed since they were measured
+        let changes = TagChanges {
+            album_gain: Some(gain),
+            ..Default::default()
+        };
+        write_tag_changes(&path.join(files[0]), &changes).unwrap();
+        assert_eq!(volume(&none), (true, None, vec![None, None], false));
+        let decisions = RepairDecisions {
+            measured_gain: Some(measure()),
+            ..Default::default()
+        };
+        let problem = Some("1 song(s) have no album volume tags (ReplayGain).".to_owned());
+        assert_eq!(
+            volume(&decisions),
+            (true, problem, vec![None, Some(gain)], false)
+        );
+
+        // Done, so a measurement isn't needed any more
+        write_tag_changes(&path.join(files[1]), &changes).unwrap();
+        assert_eq!(volume(&decisions), (false, None, vec![None, None], false));
+
+        // A different value in one of them
+        let other = TagChanges {
+            album_gain: Some(ReplayGain {
+                gain_hundredths: 100,
+                ..gain
+            }),
+            ..Default::default()
+        };
+        write_tag_changes(&path.join(files[1]), &other).unwrap();
+        assert_eq!(volume(&decisions), (true, None, vec![None, None], true));
+        let decisions = RepairDecisions {
+            measured_gain: Some(measure()),
+            ..Default::default()
+        };
+        let problem = Some("The songs have different album volume tags.".to_owned());
+        assert_eq!(
+            volume(&decisions),
+            (true, problem, vec![None, Some(gain)], false)
+        );
+    }
+
+    #[test]
+    fn track_volume_is_added_only_when_asked_for() {
+        use crate::backend::loudness::MeasuredFile;
+        let dir = folder(
+            "repair-track-volume",
+            &[
+                ("01. One.mp3", "A", "B", "One", 1),
+                ("02. Two.mp3", "A", "B", "Two", 2),
+            ],
+        );
+        let path = dir.0.join("Folder");
+        let files = ["01. One.mp3", "02. Two.mp3"];
+        let gain = |gain_hundredths| ReplayGain {
+            gain_hundredths,
+            peak_millionths: 900_000,
+        };
+        // Both already have the same album gain
+        let changes = TagChanges {
+            album_gain: Some(gain(-652)),
+            ..Default::default()
+        };
+        for file in files {
+            write_tag_changes(&path.join(file), &changes).unwrap();
+        }
+        let measure = || MeasuredGain {
+            gain: gain(-652),
+            files: files.map(|f| MeasuredFile::read(&path, f).unwrap()).into(),
+            tracks: vec![Some(gain(-500)), Some(gain(-700))],
+        };
+        let noise = default_noise_words();
+        let check = |decisions: &RepairDecisions, track_gain| {
+            check_folder(&path, decisions, &noise, false, track_gain).unwrap()
+        };
+
+        let none = RepairDecisions::default();
+        assert!(!check(&none, false).report.needs_volume);
+        assert!(check(&none, true).report.needs_volume);
+
+        let decisions = RepairDecisions {
+            measured_gain: Some(measure()),
+            ..Default::default()
+        };
+        // Without track gains there is nothing to do
+        assert!(check(&decisions, false).report.fixes.is_empty());
+
+        let repair = check(&decisions, true);
+        let fix = &repair.report.fixes[0];
+        assert_eq!(fix.problem, "No song has track volume tags.");
+        assert_eq!(
+            (
+                fix.changes[0].before.as_str(),
+                fix.changes[0].after.as_str()
+            ),
+            (
+                "01. One.mp3: album -6.52 dB, track –",
+                "01. One.mp3: album -6.52 dB, track -5.00 dB"
+            )
+        );
+        let tags: Vec<_> = repair
+            .tracks
+            .iter()
+            .map(|t| (t.tags.album_gain, t.tags.track_gain))
+            .collect();
+        assert_eq!(tags, [(None, Some(gain(-500))), (None, Some(gain(-700)))]);
+
+        // Done
+        for (file, track) in files.iter().zip([-500, -700]) {
+            let changes = TagChanges {
+                track_gain: Some(gain(track)),
+                ..Default::default()
+            };
+            write_tag_changes(&path.join(file), &changes).unwrap();
+        }
+        assert!(!check(&none, true).report.needs_volume);
     }
 
     #[test]

@@ -9,6 +9,7 @@ interface ActionFooterProps {
   isBusy: boolean;
   hasPlan: boolean;
   lookups: AlbumLookups;
+  measuring: AlbumLookups;
   onCalculateChanges: () => void;
   onExecutePlan: () => void;
 }
@@ -19,6 +20,7 @@ export function ActionFooter({
   isBusy,
   hasPlan,
   lookups,
+  measuring,
   onCalculateChanges,
   onExecutePlan,
 }: ActionFooterProps) {
@@ -31,6 +33,7 @@ export function ActionFooter({
   return (
     <div className={styles.footer}>
       <LookupProgress lookups={lookups} />
+      <LookupProgress lookups={measuring} />
       <div className={styles.statusBar} aria-live="polite">
         {isBusy ? "Working..." : statusMessage}
       </div>

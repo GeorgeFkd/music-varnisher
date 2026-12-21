@@ -6,6 +6,7 @@ pub mod duration;
 pub mod ffmpeg_wrapper;
 mod http;
 pub mod id3_wrapper;
+pub mod loudness;
 pub mod lrclib;
 pub mod lyrics;
 pub mod lyrics_lookup;

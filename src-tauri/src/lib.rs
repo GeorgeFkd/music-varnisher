@@ -4,6 +4,7 @@ pub mod covers;
 pub mod lookup;
 pub mod repair;
 pub mod types;
+pub mod volume;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -27,6 +28,8 @@ pub fn run() {
             lookup::look_up_album,
             lookup::look_up_cover,
             lookup::look_up_lyrics,
+            volume::measure_volume,
+            volume::stop_measuring_volume,
             covers::load_cover,
             covers::inspect_image,
             repair::check_library,

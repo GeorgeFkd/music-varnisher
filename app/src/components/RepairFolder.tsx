@@ -19,6 +19,7 @@ const FIX_LABELS: Record<Fix["kind"], string> = {
   fileNames: "File names",
   numbers: "Track numbers",
   lyrics: "Lyrics",
+  volume: "Volume",
 };
 
 const SOURCE_LABELS: Record<NumberSource, string> = {
@@ -86,6 +87,17 @@ export function RepairFolder({ folder, repair }: RepairFolderProps) {
           kind="lyrics"
           state={lookupState(repair.lookups.states, "lyrics", name)}
         />
+        <LookupNote
+          className={styles.note}
+          kind="volume"
+          state={lookupState(repair.measuring.states, "volume", name)}
+        />
+        {report.volumeProblem && (
+          <p className={styles.warning}>
+            The measured volume can&apos;t be used, as {report.volumeProblem}.
+            Check the library again.
+          </p>
+        )}
 
         {report.fixes.map((fix) => (
           <FixRow key={fix.kind} folder={name} fix={fix} repair={repair} />

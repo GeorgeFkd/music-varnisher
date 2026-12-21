@@ -160,6 +160,7 @@ export function RepairPage({ mv }: RepairPageProps) {
       <div className={styles.footer}>
         <ProgressStatus progress={repair.progress} />
         <LookupProgress lookups={repair.lookups} />
+        <LookupProgress lookups={repair.measuring} />
         <ErrorMessage message={repair.errorMessage} />
 
         {inPlaceResult && (

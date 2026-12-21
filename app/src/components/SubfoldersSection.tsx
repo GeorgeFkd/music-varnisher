@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, type MouseEvent } from "react";
 import type {
   LyricsState,
   CoverChoice,
@@ -8,7 +8,11 @@ import type {
   Plan,
   PlannedTrack,
 } from "../types/musicVarnisher.ts";
-import { lookupState, type LookupStates } from "../hooks/useAlbumLookups";
+import {
+  formatGain,
+  lookupState,
+  type LookupStates,
+} from "../hooks/useAlbumLookups";
 import { CoverChoices } from "./CoverChoices";
 import { LookupNote } from "./LookupNote";
 import { NameChoices } from "./NameChoices";
@@ -60,6 +64,20 @@ export interface SubfoldersSectionProps {
   reviewGroup: Record<string, boolean>;
   reviewed: Record<string, boolean>;
   onToggleReviewed: (folderId: string) => void;
+  ignoredFolders: Record<string, boolean>;
+  onSetIgnored: (folderId: string, isIgnored: boolean) => void;
+  onIgnoreAllBut: (folderId: string) => void;
+  onIgnoreOnly: (folderId: string) => void;
+  onIncludeAll: () => void;
+}
+
+/** A button inside a folder's summary, which doesn't open or close the folder. */
+function summaryAction(action: () => void) {
+  return (e: MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    action();
+  };
 }
 
 export function SubfoldersSection({
@@ -76,6 +94,11 @@ export function SubfoldersSection({
   reviewGroup,
   reviewed,
   onToggleReviewed,
+  ignoredFolders,
+  onSetIgnored,
+  onIgnoreAllBut,
+  onIgnoreOnly,
+  onIncludeAll,
 }: SubfoldersSectionProps) {
   // Folders that needed review when the plan was calculated stay last,
   // even after they are fixed or marked as reviewed.
@@ -85,6 +108,7 @@ export function SubfoldersSection({
       (a, b) => Number(!!reviewGroup[a.id]) - Number(!!reviewGroup[b.id])
     );
   }, [folderScan, reviewGroup]);
+  const ignoredCount = folders.filter((f) => ignoredFolders[f.id]).length;
 
   return (
     <section className={styles.section} aria-label="Subfolders and plan review">
@@ -100,6 +124,20 @@ export function SubfoldersSection({
             subfolder(s).
             {!plan && " Click Calculate Changes to generate an editable plan."}
           </p>
+
+          {ignoredCount > 0 && (
+            <p className={styles.ignoredInfo}>
+              Ignoring {ignoredCount} of {folders.length} folder(s): they are
+              not calculated, looked up or copied.{" "}
+              <button
+                type="button"
+                className={styles.ignoreBtn}
+                onClick={onIncludeAll}
+              >
+                Include all
+              </button>
+            </p>
+          )}
 
           {folders.length === 0 && (
             <p className={styles.info}>No MP3 subfolders were found in this folder.</p>
@@ -121,6 +159,7 @@ export function SubfoldersSection({
                   (t) => t.lyrics !== null || t.lyricsState !== "none"
                 ) ?? false;
 
+              const isIgnored = Boolean(ignoredFolders[folder.id]);
               const inReviewGroup = Boolean(reviewGroup[folder.id]);
               const isReviewed = Boolean(reviewed[folder.id]);
 
@@ -147,6 +186,7 @@ export function SubfoldersSection({
                 showReviewState ? styles.folderReview : "",
                 isReviewed ? styles.folderReviewed : "",
                 isModified ? styles.folderModified : "",
+                isIgnored ? styles.folderIgnored : "",
               ]
                 .filter(Boolean)
                 .join(" ");
@@ -179,9 +219,50 @@ export function SubfoldersSection({
                         edited
                       </span>
                     )}
+                    {isIgnored && (
+                      <span className={styles.badge}>ignored</span>
+                    )}
+                    <span className={styles.ignoreActions}>
+                      <button
+                        type="button"
+                        className={styles.ignoreBtn}
+                        onClick={summaryAction(() =>
+                          onSetIgnored(folder.id, !isIgnored)
+                        )}
+                      >
+                        {isIgnored ? "Include" : "Ignore"}
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.ignoreBtn}
+                        title="Include only this folder and ignore the others"
+                        onClick={summaryAction(() => onIgnoreAllBut(folder.id))}
+                      >
+                        Only this
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.ignoreBtn}
+                        title="Ignore only this folder and include the others"
+                        onClick={summaryAction(() => onIgnoreOnly(folder.id))}
+                      >
+                        All but this
+                      </button>
+                    </span>
                   </summary>
 
                   <div className={styles.folderBody}>
+                    {isIgnored && (
+                      <p className={styles.info}>
+                        Ignored: this folder is not calculated, looked up or
+                        copied.
+                      </p>
+                    )}
+                    {!isIgnored && plan && !sub && (
+                      <p className={styles.info}>
+                        Click Calculate Changes again to include this folder.
+                      </p>
+                    )}
                     {sub?.conflicts.map(({ field, names }) => (
                       <NameChoices
                         key={field}
@@ -298,6 +379,20 @@ export function SubfoldersSection({
                       kind="lyrics"
                       state={lookupState(lookupStates, "lyrics", folder.id)}
                     />
+                    {lookupState(lookupStates, "volume", folder.id) ? (
+                      <LookupNote
+                        className={styles.info}
+                        kind="volume"
+                        state={lookupState(lookupStates, "volume", folder.id)}
+                      />
+                    ) : (
+                      sub?.measuredGain && (
+                        <p className={styles.info}>
+                          Volume of the album measured:{" "}
+                          {formatGain(sub.measuredGain.gain.gainHundredths)}.
+                        </p>
+                      )
+                    )}
 
                     {inReviewGroup && (
                       <div className={styles.reviewActions}>

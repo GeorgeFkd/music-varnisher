@@ -1,12 +1,14 @@
 use crate::types::{self, CalculatePlanRequest};
 use music_varnisher::actions::album_tagger::{AlbumTagger, ArtistTagger};
 use music_varnisher::actions::cover_art::{CoverReport, check_covers};
+use music_varnisher::actions::library_repair::needs_volume;
 use music_varnisher::actions::name_shortener::{NameShortener, clean_title, remove_artist};
 use music_varnisher::actions::{TrackSorter, numbered_name};
 use music_varnisher::backend::cover::{Cover, load_cover};
 use music_varnisher::backend::id3_wrapper::{
     TagChanges, TrackNumber, get_title_from, read_track_tags, write_tag_changes,
 };
+use music_varnisher::backend::loudness::MeasuredGain;
 use music_varnisher::backend::lyrics::{LyricsState, load_lyrics};
 use music_varnisher::backend::scanner::{FolderScan, scan};
 use music_varnisher::backend::video_list::{OfficialVideo, update_video_list};
@@ -250,21 +252,30 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
         HashMap::new()
     };
 
-    let lyrics_states: HashMap<String, LyricsState> =
-        if plugin_enabled(&req.global.plugins, "lyrics_lookup") {
-            entries
-                .iter()
-                .filter_map(|entry| {
-                    let tags = read_track_tags(&entry.path()).ok()?;
-                    Some((
-                        entry.file_name().to_string_lossy().into_owned(),
-                        tags.lyrics,
-                    ))
-                })
-                .collect()
-        } else {
-            HashMap::new()
-        };
+    let handles_lyrics = plugin_enabled(&req.global.plugins, "lyrics_lookup");
+    let handles_volume = plugin_enabled(&req.global.plugins, "volume_normalisation");
+    let track_volume = handles_volume && plugin_enabled(&req.global.plugins, "track_volume");
+    let mut lyrics_states: HashMap<String, LyricsState> = HashMap::new();
+    let mut gains = Vec::new();
+    if handles_lyrics || handles_volume {
+        for entry in &entries {
+            let tags = read_track_tags(&entry.path()).ok();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            gains.push(
+                tags.as_ref()
+                    .map_or((None, None), |t| (t.album_gain, t.track_gain)),
+            );
+            lyrics_states.insert(name, tags.map(|t| t.lyrics).unwrap_or_default());
+        }
+    }
+    if !handles_lyrics {
+        lyrics_states.clear();
+    }
+    // Copies keep the tags they have, so only songs without the same ones are measured
+    let needs_volume = handles_volume && needs_volume(gains, track_volume);
+    let measured_gain = prev
+        .and_then(|p| p.measured_gain.clone())
+        .filter(|m| needs_volume && is_measurement_current(m, dir, &entries));
 
     let tracks = if sort_enabled {
         TrackSorter::plan(&entries)
@@ -353,7 +364,19 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
         conflicts,
         needs_lookup,
         cover,
+        needs_volume,
+        measured_gain,
     })
+}
+
+/// True if the songs of the folder are exactly the measured ones, and are unchanged.
+fn is_measurement_current(measured: &MeasuredGain, dir: &Path, entries: &[DirEntry]) -> bool {
+    let names: Vec<String> = entries
+        .iter()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    measured.is_current(dir, &names)
 }
 
 /// Where the tracks of a folder go, inside the destination. Folders keep their names for now,
@@ -400,6 +423,8 @@ pub fn execute_plan_impl(
     let write_album_tags = plugin_enabled(&req.global.plugins, "album_tagging");
     let write_covers = plugin_enabled(&req.global.plugins, "cover_art");
     let write_lyrics = plugin_enabled(&req.global.plugins, "lyrics_lookup");
+    let write_volume = plugin_enabled(&req.global.plugins, "volume_normalisation");
+    let write_track_volume = write_volume && plugin_enabled(&req.global.plugins, "track_volume");
 
     // Pass 1: validate everything. Nothing is written until all of it passes.
     let mut jobs: Vec<CopyJob> = Vec::new();
@@ -433,6 +458,26 @@ pub fn execute_plan_impl(
             None => None,
         };
         let album_dir = destination.join(target_folder(&sub.name));
+        // Not measured yet means no tags. A change since then means the plan is outdated.
+        let source_dir = library.join(&sub.name);
+        let measured = sub
+            .measured_gain
+            .as_ref()
+            .filter(|_| write_volume && sub.needs_volume);
+        let measured = match measured {
+            Some(m)
+                if is_measurement_current(m, &source_dir, &get_only_audio_files(&source_dir)) =>
+            {
+                Some(m)
+            }
+            Some(_) => {
+                return Err(format!(
+                    "The songs of {:?} were changed since their volume was measured. Calculate the changes again.",
+                    sub.name
+                ));
+            }
+            None => None,
+        };
 
         for track in sub.tracks.iter().filter(|t| t.included) {
             if !is_plain_name(&track.source_file) {
@@ -497,6 +542,10 @@ pub fn execute_plan_impl(
                     title: Some(track.title.clone()),
                     cover: cover.clone(),
                     lyrics,
+                    album_gain: measured.map(|m| m.gain),
+                    track_gain: measured
+                        .filter(|_| write_track_volume)
+                        .and_then(|m| m.track_gain(&track.source_file)),
                 },
             });
         }
@@ -806,6 +855,118 @@ mod tests {
             assert!(fs::read(&copy).unwrap().ends_with(b"audio"));
         }
         assert_eq!(read_cover_data(&dir.join("A.mp3")).unwrap(), None);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn importing_writes_the_measured_volume() {
+        use music_varnisher::backend::loudness::{MeasuredFile, ReplayGain};
+        let root =
+            std::env::temp_dir().join(format!("varnisher-import-gain-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("library/Folder");
+        fs::create_dir_all(&dir).unwrap();
+        let old = ReplayGain {
+            gain_hundredths: 100,
+            peak_millionths: 500_000,
+        };
+        for (name, gain) in [("A.mp3", None), ("B.mp3", Some(old))] {
+            fs::write(dir.join(name), b"audio").unwrap();
+            let tags = TagChanges {
+                artist: Some("Band".to_owned()),
+                album: Some("Album".to_owned()),
+                album_gain: gain,
+                ..Default::default()
+            };
+            write_tag_changes(&dir.join(name), &tags).unwrap();
+        }
+        let plugins = [
+            "album_tagging",
+            "track_sorting",
+            "volume_normalisation",
+            "track_volume",
+        ]
+        .map(|name| PluginConfig {
+            name: name.to_owned(),
+            enabled: true,
+            options: vec![],
+        });
+        let global = GlobalSettings {
+            destination_folder: root.join("out").to_string_lossy().into_owned(),
+            plugins: plugins.to_vec(),
+            noise_words: vec![],
+        };
+        let calculate = |existing_plan: Option<Plan>| {
+            calculate_plan_impl(CalculatePlanRequest {
+                source_folder: root.join("library"),
+                global: global.clone(),
+                overrides: HashMap::new(),
+                existing_plan,
+            })
+            .unwrap()
+        };
+        let mut plan = calculate(None);
+        let sub = plan.subfolders.values_mut().next().unwrap();
+        assert!(sub.needs_volume && sub.measured_gain.is_none());
+        let gain = ReplayGain {
+            gain_hundredths: -652,
+            peak_millionths: 988_312,
+        };
+        let measure = || MeasuredGain {
+            gain,
+            files: ["A.mp3", "B.mp3"]
+                .map(|f| MeasuredFile::read(&dir, f).unwrap())
+                .into(),
+            tracks: vec![Some(old), None],
+        };
+        sub.measured_gain = Some(measure());
+        // Kept while the songs are unchanged
+        let plan = calculate(Some(plan));
+        let sub = plan.subfolders.values().next().unwrap();
+        assert_eq!(sub.measured_gain, Some(measure()));
+
+        let execute = |plan: &Plan| {
+            let req = ExecutePlanRequest {
+                source_folder: plan.source_folder.clone(),
+                global: global.clone(),
+                overrides: HashMap::new(),
+                plan: plan.clone(),
+                official_videos_file: String::new(),
+            };
+            execute_plan_impl(req, |_| {})
+        };
+        let file = fs::File::options()
+            .write(true)
+            .open(dir.join("A.mp3"))
+            .unwrap();
+        file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        assert!(
+            execute(&plan)
+                .unwrap_err()
+                .contains("since their volume was measured")
+        );
+        assert!(!root.join("out").exists());
+        assert_eq!(
+            calculate(Some(plan.clone()))
+                .subfolders
+                .values()
+                .next()
+                .unwrap()
+                .measured_gain,
+            None
+        );
+
+        let mut plan = plan;
+        plan.subfolders.values_mut().next().unwrap().measured_gain = Some(measure());
+        execute(&plan).unwrap();
+        for track in &plan.subfolders.values().next().unwrap().tracks {
+            let copy = root.join("out").join(&track.target_relative_path);
+            let tags = read_track_tags(&copy).unwrap();
+            // B.mp3 was silent, so it has no gain of its own
+            let track_gain = (track.source_file == "A.mp3").then_some(100);
+            assert_eq!((tags.album_gain, tags.track_gain), (Some(-652), track_gain));
+        }
         fs::remove_dir_all(&root).unwrap();
     }
 

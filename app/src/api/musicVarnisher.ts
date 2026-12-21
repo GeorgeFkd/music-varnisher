@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   LyricsLookup,
   LyricsQuery,
+  MeasuredGain,
   CoverLookup,
   CoverOption,
   CoverRef,
@@ -84,10 +85,11 @@ export function checkLibrary(
   libraryFolder: string,
   noiseWords: string[],
   uniformNames: boolean,
+  trackVolume: boolean,
   decisions: Record<string, RepairDecisions>
 ): Promise<LibraryCheck> {
   return invoke<LibraryCheck>("check_library", {
-    req: { libraryFolder, noiseWords, uniformNames, decisions },
+    req: { libraryFolder, noiseWords, uniformNames, trackVolume, decisions },
   });
 }
 
@@ -96,10 +98,11 @@ export function checkLibraryFolder(
   folder: string,
   noiseWords: string[],
   uniformNames: boolean,
+  trackVolume: boolean,
   decisions: RepairDecisions
 ): Promise<FolderReport> {
   return invoke<FolderReport>("check_library_folder", {
-    req: { libraryFolder, folder, noiseWords, uniformNames, decisions },
+    req: { libraryFolder, folder, noiseWords, uniformNames, trackVolume, decisions },
   });
 }
 
@@ -108,6 +111,7 @@ export function createRepairedCopy(
   destinationFolder: string,
   noiseWords: string[],
   uniformNames: boolean,
+  trackVolume: boolean,
   decisions: Record<string, RepairDecisions>,
   officialVideosFile: string
 ): Promise<RepairResult> {
@@ -117,6 +121,7 @@ export function createRepairedCopy(
       destinationFolder,
       noiseWords,
       uniformNames,
+      trackVolume,
       decisions,
       officialVideosFile,
     },
@@ -138,6 +143,7 @@ export function repairInPlace(
   libraryFolder: string,
   noiseWords: string[],
   uniformNames: boolean,
+  trackVolume: boolean,
   decisions: Record<string, RepairDecisions>,
   officialVideosFile: string
 ): Promise<InPlaceResult> {
@@ -147,6 +153,7 @@ export function repairInPlace(
       destinationFolder: "",
       noiseWords,
       uniformNames,
+      trackVolume,
       decisions,
       officialVideosFile,
     },
@@ -176,6 +183,23 @@ export function loadCover(
 
 export function inspectImage(path: string): Promise<CoverOption> {
   return invoke<CoverOption>("inspect_image", { path });
+}
+
+/** `owner` is the page, so it can stop its own measuring. Null if it was stopped. */
+export function measureVolume(
+  owner: string,
+  parentFolder: string,
+  folder: string
+): Promise<MeasuredGain | null> {
+  return invoke<MeasuredGain | null>("measure_volume", {
+    owner,
+    parentFolder,
+    folder,
+  });
+}
+
+export function stopMeasuringVolume(owner: string): Promise<void> {
+  return invoke<void>("stop_measuring_volume", { owner });
 }
 
 export function lookUpLyrics(

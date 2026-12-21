@@ -54,9 +54,14 @@ export function LibraryPage({ mv }: LibraryPageProps) {
         onUpdateDestination={mv.setSubfolderDestinationOverride}
         onUpdateTrack={mv.updatePlannedTrack}
         baseline={mv.baseline}
-        lookupStates={mv.lookups.states}
+        lookupStates={{ ...mv.lookups.states, ...mv.measuring.states }}
         reviewGroup={mv.reviewGroup}
         reviewed={mv.reviewed}
+        ignoredFolders={mv.ignoredFolders}
+        onSetIgnored={mv.setFolderIgnored}
+        onIgnoreAllBut={mv.ignoreAllFoldersBut}
+        onIgnoreOnly={mv.ignoreOnlyFolder}
+        onIncludeAll={mv.includeAllFolders}
         onToggleReviewed={(folderId) => void mv.toggleReviewed(folderId)}
       />
 
@@ -68,6 +73,7 @@ export function LibraryPage({ mv }: LibraryPageProps) {
         isBusy={mv.isBusy}
         hasPlan={mv.plan !== null}
         lookups={mv.lookups}
+        measuring={mv.measuring}
         onCalculateChanges={() => void mv.handleCalculateChanges()}
         onExecutePlan={() => void mv.handleExecutePlan()}
       />

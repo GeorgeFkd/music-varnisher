@@ -6,6 +6,7 @@ import {
   checkLibraryFolder,
   createRepairedCopy,
   repairInPlace,
+  stopMeasuringVolume,
 } from "../api/musicVarnisher.ts";
 import type {
   ExecuteProgress,
@@ -17,7 +18,11 @@ import type {
   RepairResult,
 } from "../types/musicVarnisher.ts";
 import { useAlbumLookups } from "./useAlbumLookups.ts";
-import { isPluginOn, type MusicVarnisher } from "./useMusicVarnisher.ts";
+import {
+  isPluginOn,
+  usesTrackVolume,
+  type MusicVarnisher,
+} from "./useMusicVarnisher.ts";
 
 /** "fine": nothing to do, "ready": all fixes are obvious or decided, "choice": one is undecided */
 export type FolderState = "fine" | "ready" | "choice";
@@ -45,8 +50,12 @@ const NO_DECISIONS: RepairDecisions = {
   cover: null,
   onlineCover: null,
   onlineLyrics: {},
+  measuredGain: null,
   skipped: [],
 };
+
+/** Measuring on this page doesn't stop when the Library page stops its own */
+const OWNER = "repair";
 
 const STATE_ORDER: FolderState[] = ["choice", "ready", "fine"];
 
@@ -55,6 +64,8 @@ interface CheckInfo {
   libraryFolder: string;
   noiseWords: string[];
   uniformNames: boolean;
+  /** Also the volume tags of each song */
+  trackVolume: boolean;
   copyName: string;
   totalBytes: number;
 }
@@ -63,6 +74,10 @@ export function useLibraryRepair(mv: MusicVarnisher) {
   const [check, setCheck] = useState<CheckInfo | null>(null);
   const [folders, setFolders] = useState<RepairFolderEntry[]>([]);
   const lookups = useAlbumLookups(mv.albumCacheFile);
+  const measuring = useAlbumLookups(
+    mv.albumCacheFile,
+    () => void stopMeasuringVolume(OWNER)
+  );
   // The current folders for lookups, which finish long after they were started
   const latestFolders = useRef<RepairFolderEntry[]>([]);
   const latestCheck = useRef<CheckInfo | null>(null);
@@ -79,6 +94,8 @@ export function useLibraryRepair(mv: MusicVarnisher) {
   // The names that covers were already searched with
   const searchedCovers = useRef<Record<string, string>>({});
   const searchedLyrics = useRef<Record<string, string>>({});
+  // Measured once per check, as the songs don't change in the meantime
+  const measuredFolders = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const unlisten = listen<ExecuteProgress>("repair-progress", (event) => {
@@ -103,6 +120,8 @@ export function useLibraryRepair(mv: MusicVarnisher) {
 
   function clearCheck() {
     lookups.reset();
+    measuring.reset();
+    measuredFolders.current = new Set();
     latestRequest.current = {};
     searchedCovers.current = {};
     searchedLyrics.current = {};
@@ -154,6 +173,26 @@ export function useLibraryRepair(mv: MusicVarnisher) {
     );
   }
 
+  /** Measures the albums whose songs don't all have the same volume tags. */
+  function measureMissingVolumes(
+    reports: { name: string; report: FolderReport }[]
+  ) {
+    const libraryFolder = latestCheck.current?.libraryFolder;
+    if (!libraryFolder || !isPluginOn(mv.global, "volume_normalisation")) return;
+    const missing = [];
+    for (const { name, report } of reports) {
+      if (!report.needsVolume || measuredFolders.current.has(name)) continue;
+      measuredFolders.current.add(name);
+      missing.push({ id: name, name });
+    }
+    measuring.measureVolumes(
+      OWNER,
+      libraryFolder,
+      missing,
+      (name, measured) => void recheck(name, { measuredGain: measured })
+    );
+  }
+
   async function pickLibrary() {
     const selected = await open({ directory: true, title: "Select library" });
     if (typeof selected !== "string" || selected.length === 0) return;
@@ -175,11 +214,13 @@ export function useLibraryRepair(mv: MusicVarnisher) {
     clearCheck();
     setIsBusy(true);
     const libraryFolder = mv.repairLibraryFolder;
+    const trackVolume = usesTrackVolume(mv.global);
     try {
       const found: LibraryCheck = await checkLibrary(
         libraryFolder,
         mv.global.noiseWords,
         mv.repairUniformNames,
+        trackVolume,
         {}
       );
       updateFolders(() =>
@@ -201,6 +242,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
         libraryFolder,
         noiseWords: mv.global.noiseWords,
         uniformNames: mv.repairUniformNames,
+        trackVolume,
         copyName: found.copyName,
         totalBytes: found.totalBytes,
       });
@@ -216,6 +258,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
       );
       findMissingCovers(latestFolders.current);
       findMissingLyrics(latestFolders.current);
+      measureMissingVolumes(latestFolders.current);
     } catch (err) {
       setErrorMessage(String(err));
     } finally {
@@ -243,6 +286,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
         check.libraryFolder,
         check.noiseWords,
         uniformNames,
+        check.trackVolume,
         Object.fromEntries(
           latestFolders.current.map((f) => [f.name, f.decisions])
         )
@@ -304,6 +348,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
         name,
         info.noiseWords,
         info.uniformNames,
+        info.trackVolume,
         decisions
       );
       if (latestRequest.current[name] === request) {
@@ -357,11 +402,13 @@ export function useLibraryRepair(mv: MusicVarnisher) {
     setErrorMessage(null);
     setIsBusy(true);
     lookups.cancel();
+    measuring.cancel();
     try {
       const changed = await repairInPlace(
         check.libraryFolder,
         check.noiseWords,
         check.uniformNames,
+        check.trackVolume,
         decisionsToApply(),
         mv.officialVideosFile
       );
@@ -388,6 +435,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
           mv.repairDestinationFolder,
           check.noiseWords,
           check.uniformNames,
+          check.trackVolume,
           decisionsToApply(),
           mv.officialVideosFile
         )
@@ -405,6 +453,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
     folders,
     isBusy,
     lookups,
+    measuring,
     isUpdating: pendingChecks > 0,
     progress,
     result,

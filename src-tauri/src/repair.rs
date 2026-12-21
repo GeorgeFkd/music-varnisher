@@ -45,9 +45,15 @@ pub async fn check_library_folder(req: CheckFolderRequest) -> Result<FolderRepor
             return Err(format!("Invalid folder name: {:?}", req.folder));
         }
         let dir = expand_tilde(&req.library_folder).join(&req.folder);
-        check_folder(&dir, &req.decisions, &req.noise_words, req.uniform_names)
-            .map(|repair| repair.report)
-            .map_err(|e| format!("Cannot read {dir:?}: {e}"))
+        check_folder(
+            &dir,
+            &req.decisions,
+            &req.noise_words,
+            req.uniform_names,
+            req.track_volume,
+        )
+        .map(|repair| repair.report)
+        .map_err(|e| format!("Cannot read {dir:?}: {e}"))
     })
     .await
     .map_err(|e| format!("Checking the folder failed: {e}"))?
@@ -160,8 +166,14 @@ pub fn check_library_impl(
         });
         let dir = library.join(&name);
         let decisions = req.decisions.get(&name).cloned().unwrap_or_default();
-        let repair = check_folder(&dir, &decisions, &req.noise_words, req.uniform_names)
-            .map_err(|e| format!("Cannot read {dir:?}: {e}"))?;
+        let repair = check_folder(
+            &dir,
+            &decisions,
+            &req.noise_words,
+            req.uniform_names,
+            req.track_volume,
+        )
+        .map_err(|e| format!("Cannot read {dir:?}: {e}"))?;
         if repair.report.track_count > 0 {
             folders.push(CheckedFolder {
                 name,
@@ -213,6 +225,7 @@ fn plan_repair(
             decisions,
             &req.noise_words,
             req.uniform_names,
+            req.track_volume,
         )
         .map_err(|e| format!("Cannot read {folder:?}, check the library again: {e}"))?;
         let fixes = &repair.report.fixes;
@@ -578,7 +591,7 @@ fn copy_file(job: &CopyJob, target: &Path) -> Result<(), Box<dyn std::error::Err
 mod tests {
     use super::*;
     use music_varnisher::actions::cover_art::{CoverChoice, option_from_image};
-    use music_varnisher::actions::library_repair::{NumberSource, RepairDecisions};
+    use music_varnisher::actions::library_repair::{FixKind, NumberSource, RepairDecisions};
     use music_varnisher::actions::name_shortener::default_noise_words;
     use music_varnisher::backend::cover::{CoverRef, CoverSource, test_image, to_cover};
     use music_varnisher::backend::id3_wrapper::{read_cover_data, read_track_tags};
@@ -643,6 +656,7 @@ mod tests {
             library_folder: library.to_string_lossy().into_owned(),
             noise_words: default_noise_words(),
             uniform_names: false,
+            track_volume: false,
             decisions: HashMap::new(),
         };
         check_library_impl(req, |_| {}).unwrap()
@@ -654,6 +668,7 @@ mod tests {
             destination_folder: root.0.to_string_lossy().into_owned(),
             noise_words: default_noise_words(),
             uniform_names: false,
+            track_volume: false,
             decisions: folders
                 .iter()
                 .map(|f| (f.to_string(), RepairDecisions::default()))
@@ -724,6 +739,7 @@ mod tests {
                 library_folder: req.library_folder.clone(),
                 noise_words: req.noise_words.clone(),
                 uniform_names: true,
+                track_volume: false,
                 decisions: req.decisions.clone(),
             },
             |_| {},
@@ -749,6 +765,54 @@ mod tests {
             "Fine/cover.jpg",
         ];
         assert_eq!(files, expected.map(PathBuf::from));
+    }
+
+    #[test]
+    fn measured_volume_reaches_the_copy_and_the_library() {
+        use music_varnisher::backend::loudness::{MeasuredFile, MeasuredGain, ReplayGain};
+        let root = create_library("repair-volume");
+        let library = root.0.join("Library");
+        let folder = library.join("Broken");
+        let files = ["01. Band - X.mp3", "02. Y.mp3"];
+        let measure = || MeasuredGain {
+            gain: ReplayGain {
+                gain_hundredths: -652,
+                peak_millionths: 988_312,
+            },
+            files: files
+                .map(|f| MeasuredFile::read(&folder, f).unwrap())
+                .into(),
+            tracks: vec![],
+        };
+        let mut req = request(&root, &["Broken"]);
+        req.decisions.get_mut("Broken").unwrap().measured_gain = Some(measure());
+        let gains = |folder: &Path| -> Vec<Option<i32>> {
+            let mut names: Vec<_> = fs::read_dir(folder)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
+            names.sort();
+            names
+                .iter()
+                .map(|f| read_track_tags(f).unwrap().album_gain)
+                .collect()
+        };
+        let before = snapshot(&library);
+
+        create_repaired_copy_impl(req.clone(), |_| {}).unwrap();
+        assert_eq!(snapshot(&library), before, "the library was modified");
+        assert_eq!(
+            gains(&root.0.join("Library (repaired)/Broken")),
+            [Some(-652); 2]
+        );
+
+        let result = repair_in_place_impl(req.clone(), |_| {}).unwrap();
+        assert_eq!((result.error, result.changed_files), (None, 2));
+        assert_eq!(gains(&folder), [Some(-652); 2]);
+        // The files have changed, but they don't need a measurement any more
+        let again = check_folder(&folder, &req.decisions["Broken"], &[], false, false).unwrap();
+        assert!(!again.report.needs_volume && again.report.volume_problem.is_none());
+        assert!(again.report.fixes.iter().all(|f| f.kind != FixKind::Volume));
     }
 
     #[test]
@@ -783,7 +847,13 @@ mod tests {
         let result = repair_in_place_impl(req.clone(), |_| {}).unwrap();
         assert_eq!((result.error, result.changed_files), (None, 1));
         assert_eq!(state(&library), expected);
-        let again = check_folder(&library.join("Fine"), &req.decisions["Fine"], &[], false);
+        let again = check_folder(
+            &library.join("Fine"),
+            &req.decisions["Fine"],
+            &[],
+            false,
+            false,
+        );
         let report = again.unwrap().report;
         assert!(report.fixes.is_empty() && report.lyrics_queries.is_empty());
     }
@@ -1015,6 +1085,7 @@ mod tests {
             destination_folder: req.destination_folder.clone(),
             noise_words: req.noise_words.clone(),
             uniform_names: req.uniform_names,
+            track_volume: req.track_volume,
             decisions: req.decisions.clone(),
             official_videos_file: req.official_videos_file.clone(),
         };
