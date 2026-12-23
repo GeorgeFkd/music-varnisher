@@ -190,6 +190,22 @@ export function GlobalSettingsSection({
                 the background)
               </span>
             </div>
+
+            <div className={styles.actionWithNote}>
+              <label className={styles.checkboxLabel}>
+                <input
+                  type="checkbox"
+                  checked={isPluginEnabled("genre_lookup", false)}
+                  onChange={() => onTogglePlugin("genre_lookup")}
+                />
+                <span>Download genres of albums</span>
+              </label>
+              <span className={styles.helperNote}>
+                (sends artist and album names to MusicBrainz, in the
+                background; replaces the genres of the songs; not for
+                playlists)
+              </span>
+            </div>
           </div>
         </div>
 

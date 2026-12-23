@@ -2,8 +2,8 @@
 //! so it can show the results as they arrive and stop at any time.
 
 use crate::types::{
-    AlbumLookup, AlbumLookupRequest, CoverLookup, CoverLookupRequest, LyricsLookup,
-    LyricsLookupRequest,
+    AlbumLookup, AlbumLookupRequest, CoverLookup, CoverLookupRequest, GenreLookup,
+    GenreLookupRequest, LyricsLookup, LyricsLookupRequest,
 };
 use music_varnisher::actions::album_tagger::get_track_queries;
 use music_varnisher::actions::cover_art::option_from_image;
@@ -12,6 +12,7 @@ use music_varnisher::backend::album_lookup::{LookupError, MusicCatalog};
 use music_varnisher::backend::cover::CoverSource;
 use music_varnisher::backend::cover_lookup::find_cover_cached;
 use music_varnisher::backend::duration::read_duration_seconds;
+use music_varnisher::backend::genre_lookup::find_genres_cached;
 use music_varnisher::backend::lrclib::Lrclib;
 use music_varnisher::backend::lyrics::LyricsState;
 use music_varnisher::backend::lyrics_lookup::{
@@ -79,6 +80,37 @@ pub async fn look_up_cover(req: CoverLookupRequest) -> Result<CoverLookup, Strin
     })
     .await
     .map_err(|e| format!("Cover lookup failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn look_up_genres(req: GenreLookupRequest) -> Result<GenreLookup, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cache_dir = expand_tilde(&req.cache_file).with_file_name("genres");
+        let found = find_genres_cached(
+            &MusicBrainz,
+            &cache_dir,
+            &req.artist,
+            &req.album,
+            req.min_votes,
+        );
+        let service_failed = matches!(found, Err(LookupError::Catalog(_)));
+        match found {
+            Ok(found) => GenreLookup {
+                genres: found.genres,
+                from_artist: found.from_artist,
+                message: None,
+                service_failed,
+            },
+            Err(e) => GenreLookup {
+                genres: Vec::new(),
+                from_artist: false,
+                message: Some(e.to_string()),
+                service_failed,
+            },
+        }
+    })
+    .await
+    .map_err(|e| format!("Genre lookup failed: {e}"))
 }
 
 #[tauri::command]

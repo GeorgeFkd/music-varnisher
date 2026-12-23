@@ -75,7 +75,8 @@ export function TagRulesSetting({ rules, onChange }: TagRulesSettingProps) {
           Nothing is protected. Music Varnisher writes these tags itself, so a
           rule for them removes what it writes: <code>TPE1</code> artist,{" "}
           <code>TALB</code> album, <code>TIT2</code> title, <code>TRCK</code>{" "}
-          track number, <code>USLT</code> lyrics, and the volume tags{" "}
+          track number, <code>USLT</code> lyrics, <code>TCON</code> genres, and the volume
+          tags{" "}
           <code>TXXX:REPLAYGAIN_ALBUM_GAIN</code>,{" "}
           <code>TXXX:REPLAYGAIN_ALBUM_PEAK</code>,{" "}
           <code>TXXX:REPLAYGAIN_TRACK_GAIN</code> and{" "}

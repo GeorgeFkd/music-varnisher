@@ -11,6 +11,7 @@ const FOUND: Record<LookupKind, string> = {
   cover: "Cover found online",
   lyrics: "Lyrics found online",
   volume: "Volume of the album measured",
+  genres: "Genres found online",
 };
 
 /** What the online lookup of one folder is doing. */
@@ -29,7 +30,7 @@ export function LookupNote({ className, kind, state }: LookupNoteProps) {
         `The volume can't be measured: ${state.message ?? "unknown reason"}.`}
       {state.status === "failed" &&
         kind !== "volume" &&
-        `No ${kind === "lyrics" ? kind : `${kind} was`} found online: ${state.message ?? "unknown reason"}.`}
+        `No ${kind === "lyrics" || kind === "genres" ? `${kind} were` : `${kind} was`} found online: ${state.message ?? "unknown reason"}.`}
     </p>
   );
 }

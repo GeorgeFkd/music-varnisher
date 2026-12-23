@@ -131,6 +131,7 @@ mod tests {
                     frame: "COMM".to_owned(),
                     pattern: "youtube".to_owned(),
                 }],
+                genre_min_votes: 4,
             },
         };
         write_config(&path, &config).unwrap();
@@ -144,6 +145,7 @@ mod tests {
         assert!(loaded.global.plugins[0].enabled);
         assert_eq!(loaded.global.noise_words, ["karaoke"]);
         assert_eq!(loaded.global.tag_rules, config.global.tag_rules);
+        assert_eq!(loaded.global.genre_min_votes, 4);
         clean_up(&path);
     }
 

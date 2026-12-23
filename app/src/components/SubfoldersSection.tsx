@@ -341,6 +341,11 @@ export function SubfoldersSection({
                       kind="lyrics"
                       state={lookupState(lookupStates, "lyrics", folder.id)}
                     />
+                    <LookupNote
+                      className={styles.info}
+                      kind="genres"
+                      state={lookupState(lookupStates, "genres", folder.id)}
+                    />
                     {lookupState(lookupStates, "volume", folder.id) ? (
                       <LookupNote
                         className={styles.info}

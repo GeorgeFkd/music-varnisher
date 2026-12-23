@@ -6,6 +6,7 @@ const PLURALS: Record<LookupKind, string> = {
   cover: "covers",
   lyrics: "lyrics",
   volume: "volume",
+  genres: "genres",
 };
 
 export interface LookupProgressProps {

@@ -22,6 +22,7 @@ import type {
   RepairDecisions,
   RepairResult,
   TagRule,
+  GenreLookup,
 } from "../types/musicVarnisher.ts";
 
 export type { FolderScan };
@@ -176,6 +177,17 @@ export function lookUpCover(
 ): Promise<CoverLookup> {
   return invoke<CoverLookup>("look_up_cover", {
     req: { artist, album, cacheFile, retry },
+  });
+}
+
+export function lookUpGenres(
+  artist: string,
+  album: string,
+  cacheFile: string,
+  minVotes: number
+): Promise<GenreLookup> {
+  return invoke<GenreLookup>("look_up_genres", {
+    req: { artist, album, cacheFile, minVotes },
   });
 }
 

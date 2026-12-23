@@ -141,6 +141,8 @@ pub struct TrackTags {
     pub track_gain: Option<i32>,
     /// The frames that rules of the user can remove, with their text
     pub frames: Vec<(FrameKey, String)>,
+    /// Several in one tag are possible
+    pub genres: Vec<String>,
 }
 
 /// Reads the file only once. No tag at all is fine, an error means that it is broken.
@@ -162,6 +164,13 @@ pub fn read_track_tags(file: &Path) -> Result<TrackTags, ErrorType> {
         frames: rule_frames(&tag)
             .into_iter()
             .chain(read_id3v1(file).map(|text| (FrameKey::Id3v1, text)))
+            .collect(),
+        // Old numbered ones like "(17)" become names
+        genres: tag
+            .genres_parsed()
+            .into_iter()
+            .map(|g| g.trim().to_owned())
+            .filter(|g| !g.is_empty())
             .collect(),
     })
 }
@@ -208,6 +217,8 @@ pub struct TagChanges {
     pub track_gain: Option<ReplayGain>,
     /// Frames that go, before the new values are written
     pub remove: Vec<FrameKey>,
+    /// Replace all genres
+    pub genres: Option<Vec<String>>,
 }
 
 impl TagChanges {
@@ -247,6 +258,9 @@ pub fn write_tag_changes(file: &Path, changes: &TagChanges) -> Result<(), ErrorT
     }
     if let Some(gain) = &changes.track_gain {
         set_gain(&mut tag, gain, TRACK_GAIN, TRACK_PEAK);
+    }
+    if let Some(genres) = &changes.genres {
+        tag.set_text_values("TCON", genres);
     }
     write_tag(&tag, file)
 }

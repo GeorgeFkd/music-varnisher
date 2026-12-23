@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import {
   lookUpAlbum,
   lookUpCover,
+  lookUpGenres,
   lookUpLyrics,
   measureVolume,
 } from "../api/musicVarnisher.ts";
@@ -12,7 +13,7 @@ import type {
   MeasuredGain,
 } from "../types/musicVarnisher.ts";
 
-export type LookupKind = "album" | "cover" | "lyrics" | "volume";
+export type LookupKind = "album" | "cover" | "lyrics" | "volume" | "genres";
 
 interface Answer {
   /** Passes the result on, null if nothing was found */
@@ -242,6 +243,37 @@ export function useAlbumLookups(cacheFile: string, onCancel?: () => void) {
     );
   }
 
+  /** Only for albums, as the songs of a playlist each have their own genres. */
+  function findGenres(
+    albums: { id: string; artist: string; album: string }[],
+    minVotes: number,
+    onFound: (id: string, genres: string[]) => void
+  ) {
+    enqueue(
+      albums.map(({ id, artist, album }) => ({
+        kind: "genres",
+        id,
+        label: album,
+        look: async () => {
+          const { genres, fromArtist, message, serviceFailed } =
+            await lookUpGenres(artist, album, cacheFile, minVotes);
+          const found = genres.join(", ");
+          return {
+            message:
+              genres.length === 0
+                ? message
+                : fromArtist
+                  ? `${found} (the artist's, as the album has none with enough votes)`
+                  : found,
+            serviceFailed,
+            cacheProblem: null,
+            apply: genres.length > 0 ? () => onFound(id, genres) : null,
+          };
+        },
+      }))
+    );
+  }
+
   /** All songs of a folder are one lookup. */
   function findLyrics(
     parentFolder: string,
@@ -303,6 +335,7 @@ export function useAlbumLookups(cacheFile: string, onCancel?: () => void) {
     problem,
     findAlbums,
     findCovers,
+    findGenres,
     findLyrics,
     cancel,
     reset,

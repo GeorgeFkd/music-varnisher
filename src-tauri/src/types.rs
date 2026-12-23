@@ -30,6 +30,13 @@ pub struct GlobalSettings {
     /// Tags the user doesn't want, removed from every track that is written
     #[serde(default)]
     pub tag_rules: Vec<TagRule>,
+    /// Genres found online with fewer votes are left out
+    #[serde(default = "default_genre_min_votes")]
+    pub genre_min_votes: i32,
+}
+
+fn default_genre_min_votes() -> i32 {
+    music_varnisher::backend::genre_lookup::DEFAULT_MIN_VOTES
 }
 
 /// What is remembered between runs.
@@ -164,6 +171,9 @@ pub struct PlannedSubfolder {
     /// Tags that the rules of the user remove, how many songs have each
     #[serde(default)]
     pub unwanted_tags: Vec<UnwantedCount>,
+    /// Found online, set by the UI. Written to all songs, replacing their genres.
+    #[serde(default)]
+    pub genres: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -355,6 +365,28 @@ pub struct CoverLookupRequest {
 pub struct CoverLookup {
     pub cover: Option<CoverOption>,
     /// Why no cover was found
+    pub message: Option<String>,
+    pub service_failed: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenreLookupRequest {
+    pub artist: String,
+    pub album: String,
+    /// Genres are kept in a folder next to it
+    pub cache_file: String,
+    pub min_votes: i32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenreLookup {
+    /// Empty if none were found
+    pub genres: Vec<String>,
+    /// The album had none with enough votes
+    pub from_artist: bool,
+    /// Why none were found
     pub message: Option<String>,
     pub service_failed: bool,
 }

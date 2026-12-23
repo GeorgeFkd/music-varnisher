@@ -37,11 +37,13 @@ const INITIAL_GLOBAL: GlobalSettings = {
     { name: "cover_art", enabled: true, options: ["cover.jpg", "unify_tracks"] },
     { name: "cover_lookup", enabled: false, options: [] },
     { name: "lyrics_lookup", enabled: false, options: [] },
+    { name: "genre_lookup", enabled: false, options: [] },
     { name: "name_shortening", enabled: true, options: [] }
   ],
   // The defaults come from the backend, together with the saved settings
   noiseWords: [],
   tagRules: [],
+  genreMinVotes: 1,
 };
 
 /** Saved settings win, but plugins added since they were saved get their defaults. */
@@ -368,6 +370,10 @@ export function useMusicVarnisher() {
     setGlobal((prev) => ({ ...prev, tagRules }));
   }
 
+  function setGenreMinVotes(genreMinVotes: number) {
+    setGlobal((prev) => ({ ...prev, genreMinVotes }));
+  }
+
   function toggleGlobalPlugin(pluginName: string) {
     setGlobal((prev) => ({
       ...prev,
@@ -384,6 +390,7 @@ export function useMusicVarnisher() {
   ) {
     if (field === "album") lookups.skip("album", folderId);
     lookups.skip("cover", folderId);
+    lookups.skip("genres", folderId);
     if (field === "artist") lookups.skip("lyrics", folderId);
     const isCoverChosen = Boolean(overrides[folderId]?.cover);
     setOverrides((prev) => {
@@ -400,7 +407,8 @@ export function useMusicVarnisher() {
 
     setPlan((prev) =>
       withSubfolder(prev, folderId, (sub) => {
-        const next = { ...sub, [field]: value };
+        // Found with the old name
+        const next = { ...sub, [field]: value, genres: [] };
         // A cover that was found online belongs to the name it was searched with
         if (next.cover?.state === "missing" && !isCoverChosen) {
           next.cover = { ...next.cover, options: [], chosen: null };
@@ -447,6 +455,26 @@ export function useMusicVarnisher() {
         setPlan((prev) =>
           withSubfolder(prev, id, (sub) => withFoundCover(sub, option))
         )
+    );
+  }
+
+  /** Looks for the genres of albums, once their names are known. */
+  function findMissingGenres(subfolders: PlannedSubfolder[]) {
+    if (!isPluginOn(global, "genre_lookup")) return;
+    lookups.findGenres(
+      subfolders
+        // Playlists have no artist of their own
+        .filter((s) => s.artist.trim() && s.album.trim())
+        .filter((s) => s.genres.length === 0)
+        .map(({ id, artist, album }) => ({ id, artist, album })),
+      global.genreMinVotes,
+      (id, genres) => {
+        const fill = (prev: Plan | null) =>
+          withSubfolder(prev, id, (sub) => ({ ...sub, genres }));
+        setPlan(fill);
+        // Also there, as it isn't an edit of the user
+        setBaseline(fill);
+      }
     );
   }
 
@@ -588,10 +616,12 @@ export function useMusicVarnisher() {
           if (!sub) return;
           const found = withFoundAlbum(sub, album);
           findMissingCovers([found]);
+          findMissingGenres([found]);
           if (!needsReview(found)) findMissingLyrics([found]);
         }
       );
       findMissingCovers(subfolders);
+      findMissingGenres(subfolders);
       // The others are looked up once their names are settled
       findMissingLyrics(subfolders.filter((s) => !s.needsReview));
       measureMissingVolumes(subfolders);
@@ -634,6 +664,7 @@ export function useMusicVarnisher() {
       lookups.skip("album", id);
       lookups.skip("cover", id);
       lookups.skip("lyrics", id);
+      lookups.skip("genres", id);
       measuring.skip("volume", id);
     }
     setIgnoredFolders(next);
@@ -729,6 +760,7 @@ export function useMusicVarnisher() {
       setReviewed((prev) => ({ ...prev, [folderId]: true }));
       // The names are settled now
       findMissingCovers([sub]);
+      findMissingGenres([sub]);
       const tracks = sub.tracks.map((track, i) => ({
         ...track,
         title: cleaned[i].title,
@@ -782,6 +814,7 @@ export function useMusicVarnisher() {
     toggleGlobalPlugin,
     setNoiseWords,
     setTagRules,
+    setGenreMinVotes,
     setSubfolderOverrideField,
     setSubfolderDestinationOverride,
     setSubfolderCover,

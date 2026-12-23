@@ -24,6 +24,7 @@ const FIX_LABELS: Record<Fix["kind"], string> = {
   lyrics: "Lyrics",
   volume: "Volume",
   tags: "Unwanted tags",
+  genres: "Genres",
 };
 
 const SOURCE_LABELS: Record<NumberSource, string> = {
@@ -156,6 +157,11 @@ export function RepairFolder({ folder, repair }: RepairFolderProps) {
             className={styles.note}
             kind="lyrics"
             state={lookupState(repair.lookups.states, "lyrics", name)}
+          />
+          <LookupNote
+            className={styles.note}
+            kind="genres"
+            state={lookupState(repair.lookups.states, "genres", name)}
           />
           <LookupNote
             className={styles.note}

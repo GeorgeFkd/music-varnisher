@@ -28,6 +28,7 @@ pub fn run() {
             commands::execute_plan,
             lookup::look_up_album,
             lookup::look_up_cover,
+            lookup::look_up_genres,
             lookup::look_up_lyrics,
             volume::measure_volume,
             volume::stop_measuring_volume,

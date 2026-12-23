@@ -50,6 +50,7 @@ pub enum FixKind {
     Volume,
     /// Tags that rules of the user remove
     Tags,
+    Genres,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +77,8 @@ pub struct RepairDecisions {
     pub online_cover: Option<CoverOption>,
     /// Downloaded ones, by file name
     pub online_lyrics: BTreeMap<String, LyricsRef>,
+    /// Found online, for albums only
+    pub online_genres: Option<Vec<String>>,
     /// Of all songs together
     pub measured_gain: Option<MeasuredGain>,
     pub skipped: Vec<FixKind>,
@@ -182,6 +185,7 @@ struct Track {
     track_gain: Option<i32>,
     /// The ones that rules can remove
     frames: Vec<(FrameKey, String)>,
+    genres: Vec<String>,
 }
 
 const MISSING: &str = "–";
@@ -225,6 +229,7 @@ fn load_tracks(dir: &Path) -> io::Result<(Vec<Track>, Vec<String>)> {
             album_gain: tags.album_gain,
             track_gain: tags.track_gain,
             frames: tags.frames,
+            genres: tags.genres,
         });
     }
     split_number_prefixes(&mut tracks);
@@ -468,6 +473,19 @@ pub fn check_folder(
         .collect();
     fixes.extend(tags_fix(&tracks, &unwanted));
 
+    // Songs of a playlist each have their own genres
+    let new_genres = decisions
+        .online_genres
+        .as_ref()
+        .filter(|g| kind == FolderKind::Album && !g.is_empty());
+    let gets_genres: Vec<bool> = tracks
+        .iter()
+        .map(|t| new_genres.is_some_and(|g| &t.genres != g))
+        .collect();
+    if let Some(genres) = new_genres {
+        fixes.extend(genres_fix(&tracks, genres, &gets_genres));
+    }
+
     let needs_volume = needs_volume(
         tracks.iter().map(|t| (t.album_gain, t.track_gain)),
         track_gain,
@@ -530,6 +548,7 @@ pub fn check_folder(
                 album_gain: None,
                 track_gain: None,
                 remove: Vec::new(),
+                genres: None,
             },
             tags: TagChanges {
                 artist: different(&new_artist, &track.artist),
@@ -544,6 +563,9 @@ pub fn check_folder(
                     true => unwanted[i].iter().map(|u| u.key.clone()).collect(),
                     false => Vec::new(),
                 },
+                genres: new_genres
+                    .filter(|_| gets_genres[i] && is_enabled(FixKind::Genres))
+                    .cloned(),
             },
             gets_cover: new_cover.as_ref().is_some_and(|c| gets_cover(track, c)),
             lyrics: new_lyrics[i]
@@ -636,6 +658,29 @@ fn tags_fix(tracks: &[Track], unwanted: &[Vec<UnwantedTag>]) -> Option<Fix> {
         changes.len()
     );
     let mut fix = new_fix(FixKind::Tags, problem);
+    fix.changes = changes;
+    Some(fix)
+}
+
+fn genres_fix(tracks: &[Track], genres: &[String], gets_genres: &[bool]) -> Option<Fix> {
+    let describe = |genres: &[String]| match genres.is_empty() {
+        true => MISSING.to_owned(),
+        false => genres.join("; "),
+    };
+    let changes: Vec<Change> = tracks
+        .iter()
+        .zip(gets_genres)
+        .filter(|(_, gets)| **gets)
+        .map(|(track, _)| Change {
+            before: format!("{}: {}", track.file_name, describe(&track.genres)),
+            after: format!("{}: {}", track.file_name, describe(genres)),
+        })
+        .collect();
+    if changes.is_empty() {
+        return None;
+    }
+    let problem = format!("Found online: {}.", genres.join(", "));
+    let mut fix = new_fix(FixKind::Genres, problem);
     fix.changes = changes;
     Some(fix)
 }
@@ -1361,6 +1406,73 @@ mod tests {
 
         write_tag_changes(&one, &repair.tracks[0].tags).unwrap();
         assert!(!kinds(&check(&RepairDecisions::default())).contains(&FixKind::Tags));
+    }
+
+    #[test]
+    fn found_genres_replace_the_old_ones_of_albums_only() {
+        use id3::{TagLike, Version};
+        let dir = folder(
+            "repair-genres",
+            &[
+                ("01. One.mp3", "A", "B", "One", 1),
+                ("02. Two.mp3", "A", "B", "Two", 2),
+            ],
+        );
+        let path = dir.0.join("Folder");
+        let one = path.join("01. One.mp3");
+        let mut tag = id3::Tag::read_from_path(&one).unwrap();
+        tag.set_genre("Music");
+        tag.write_to_path(&one, Version::Id3v24).unwrap();
+        let check =
+            |decisions: &RepairDecisions| check_folder(&path, decisions, &options()).unwrap();
+
+        let found = RepairDecisions {
+            online_genres: Some(vec!["jazz".to_owned(), "cool jazz".to_owned()]),
+            ..Default::default()
+        };
+        let repair = check(&found);
+        let fix = repair
+            .report
+            .fixes
+            .iter()
+            .find(|f| f.kind == FixKind::Genres)
+            .unwrap();
+        assert_eq!(fix.problem, "Found online: jazz, cool jazz.");
+        let lines: Vec<(&str, &str)> = fix
+            .changes
+            .iter()
+            .map(|c| (c.before.as_str(), c.after.as_str()))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("01. One.mp3: Music", "01. One.mp3: jazz; cool jazz"),
+                ("02. Two.mp3: –", "02. Two.mp3: jazz; cool jazz"),
+            ]
+        );
+
+        let skipped = RepairDecisions {
+            skipped: vec![FixKind::Genres],
+            ..found.clone()
+        };
+        assert!(
+            check(&skipped)
+                .tracks
+                .iter()
+                .all(|t| t.tags.genres.is_none())
+        );
+        let playlist = RepairDecisions {
+            kind: Some(FolderKind::Playlist),
+            ..found.clone()
+        };
+        assert!(!kinds(&check(&playlist)).contains(&FixKind::Genres));
+
+        for track in &repair.tracks {
+            write_tag_changes(&path.join(&track.file_name), &track.tags).unwrap();
+        }
+        let written = id3::Tag::read_from_path(&one).unwrap();
+        assert_eq!(written.genres(), Some(vec!["jazz", "cool jazz"]));
+        assert!(!kinds(&check(&found)).contains(&FixKind::Genres));
     }
 
     #[test]

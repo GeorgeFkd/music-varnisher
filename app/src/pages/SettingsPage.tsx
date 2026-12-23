@@ -1,5 +1,6 @@
 import type { MusicVarnisher } from "../hooks/useMusicVarnisher";
 import { ErrorMessage } from "../components/ErrorMessage";
+import { GenreVotesSetting } from "../components/GenreVotesSetting";
 import { TagRulesSetting } from "../components/TagRulesSetting";
 import { WordListSetting } from "../components/WordListSetting";
 
@@ -28,6 +29,11 @@ export function SettingsPage({ mv }: SettingsPageProps) {
       />
 
       <TagRulesSetting rules={mv.global.tagRules} onChange={mv.setTagRules} />
+
+      <GenreVotesSetting
+        minVotes={mv.global.genreMinVotes}
+        onChange={mv.setGenreMinVotes}
+      />
     </>
   );
 }

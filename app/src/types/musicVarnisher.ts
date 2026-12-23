@@ -31,6 +31,8 @@ export interface GlobalSettings {
   noiseWords: string[];
   /** Tags the user doesn't want */
   tagRules: TagRule[];
+  /** Genres found online with fewer votes are left out */
+  genreMinVotes: number;
 }
 
 /** A tag, as in COMM, TXXX:purl or ID3v1, and a regular expression for its text */
@@ -75,7 +77,8 @@ export type FixKind =
   | "numbers"
   | "lyrics"
   | "volume"
-  | "tags";
+  | "tags"
+  | "genres";
 export type NumberSource = "tags" | "fileNames" | "alphabetical";
 
 export type CoverSource =
@@ -104,6 +107,15 @@ export interface CoverReport {
   isKept: boolean;
   needsChoice: boolean;
   problem: string | null;
+}
+
+export interface GenreLookup {
+  /** The most voted first, empty if none were found */
+  genres: string[];
+  /** The album had none with enough votes */
+  fromArtist: boolean;
+  message: string | null;
+  serviceFailed: boolean;
 }
 
 export interface CoverLookup {
@@ -163,6 +175,8 @@ export interface RepairDecisions {
   cover: CoverChoice | null;
   onlineCover: CoverOption | null;
   onlineLyrics: Record<string, LyricsRef>;
+  /** Found online, for albums only */
+  onlineGenres: string[] | null;
   measuredGain: MeasuredGain | null;
   skipped: FixKind[];
 }
@@ -274,6 +288,8 @@ export interface PlannedSubfolder {
   measuredGain: MeasuredGain | null;
   /** Tags that the rules remove, and how many songs have each */
   unwantedTags: { tag: string; songs: number }[];
+  /** Found online. Written to all songs, replacing their genres. */
+  genres: string[];
 }
 
 export interface Plan {

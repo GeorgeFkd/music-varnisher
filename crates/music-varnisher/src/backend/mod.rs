@@ -4,6 +4,7 @@ pub mod cover;
 pub mod cover_lookup;
 pub mod duration;
 pub mod ffmpeg_wrapper;
+pub mod genre_lookup;
 mod http;
 pub mod id3_wrapper;
 pub mod loudness;

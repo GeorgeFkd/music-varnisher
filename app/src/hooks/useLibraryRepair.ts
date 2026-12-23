@@ -63,6 +63,7 @@ const NO_DECISIONS: RepairDecisions = {
   cover: null,
   onlineCover: null,
   onlineLyrics: {},
+  onlineGenres: null,
   measuredGain: null,
   skipped: [],
 };
@@ -108,6 +109,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
   // The names that covers were already searched with
   const searchedCovers = useRef<Record<string, string>>({});
   const searchedLyrics = useRef<Record<string, string>>({});
+  const searchedGenres = useRef<Record<string, string>>({});
   // Measured once per check, as the songs don't change in the meantime
   const measuredFolders = useRef<Set<string>>(new Set());
   // Folders that are left out of lookups and repairing
@@ -141,6 +143,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
     latestRequest.current = {};
     searchedCovers.current = {};
     searchedLyrics.current = {};
+    searchedGenres.current = {};
     setIgnored({});
     updateCheck(null);
     updateFolders(() => []);
@@ -167,6 +170,25 @@ export function useLibraryRepair(mv: MusicVarnisher) {
     lookups.findCovers(
       albums,
       (name, cover) => void recheck(name, { onlineCover: cover })
+    );
+  }
+
+  /** Looks for the genres of albums with known names, once for every name. */
+  function findMissingGenres(reports: { name: string; report: FolderReport }[]) {
+    if (!isPluginOn(mv.global, "genre_lookup")) return;
+    const albums = [];
+    for (const { name, report } of reports) {
+      // Only set for albums, as the songs of a playlist each have their own genres
+      const query = report.coverSearch;
+      const key = JSON.stringify(query);
+      if (!query || searchedGenres.current[name] === key) continue;
+      searchedGenres.current[name] = key;
+      albums.push({ id: name, ...query });
+    }
+    lookups.findGenres(
+      albums,
+      mv.global.genreMinVotes,
+      (name, genres) => void recheck(name, { onlineGenres: genres })
     );
   }
 
@@ -276,6 +298,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
         (name, album) => void recheck(name, { onlineAlbum: album })
       );
       findMissingCovers(latestFolders.current);
+      findMissingGenres(latestFolders.current);
       findMissingLyrics(latestFolders.current);
       measureMissingVolumes(latestFolders.current);
     } catch (err) {
@@ -340,6 +363,11 @@ export function useLibraryRepair(mv: MusicVarnisher) {
       patch = { ...patch, onlineCover: null };
       delete searchedCovers.current[name];
     }
+    if (patch.album || patch.artist || patch.kind) {
+      lookups.skip("genres", name);
+      patch = { ...patch, onlineGenres: null };
+      delete searchedGenres.current[name];
+    }
     if (patch.artist || patch.kind) {
       lookups.skip("lyrics", name);
       patch = { ...patch, onlineLyrics: {} };
@@ -377,6 +405,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
           prev.map((f) => (f.name === name ? { ...f, report } : f))
         );
         if (!decisions.cover) findMissingCovers([{ name, report }]);
+        if (!decisions.onlineGenres) findMissingGenres([{ name, report }]);
         findMissingLyrics([{ name, report }]);
       }
     } catch (err) {
@@ -430,8 +459,10 @@ export function useLibraryRepair(mv: MusicVarnisher) {
         lookups.skip("album", name);
         lookups.skip("cover", name);
         lookups.skip("lyrics", name);
+        lookups.skip("genres", name);
         measuring.skip("volume", name);
         delete searchedCovers.current[name];
+        delete searchedGenres.current[name];
         delete searchedLyrics.current[name];
         measuredFolders.current.delete(name);
       } else if (!next[name] && ignored[name]) {
@@ -450,6 +481,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
       (name, album) => void recheck(name, { onlineAlbum: album })
     );
     findMissingCovers(included.filter((f) => !f.decisions.onlineCover));
+    findMissingGenres(included.filter((f) => !f.decisions.onlineGenres));
     findMissingLyrics(included);
     measureMissingVolumes(included.filter((f) => !f.decisions.measuredGain));
   }

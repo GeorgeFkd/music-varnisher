@@ -5,6 +5,7 @@ use music_varnisher::actions::library_repair::needs_volume;
 use music_varnisher::actions::name_shortener::{NameShortener, clean_title, remove_artist};
 use music_varnisher::actions::{TrackSorter, numbered_name};
 use music_varnisher::backend::cover::{Cover, load_cover};
+use music_varnisher::backend::genre_lookup::MAX_GENRES;
 use music_varnisher::backend::id3_wrapper::{
     TagChanges, TrackNumber, get_title_from, read_track_tags, write_tag_changes,
 };
@@ -384,7 +385,18 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
         needs_volume,
         measured_gain,
         unwanted_tags: unwanted,
+        // Set by the UI
+        genres: Vec::new(),
     })
+}
+
+/// The genres come from the UI, so they are checked before they are written.
+fn checked_genres(genres: &[String]) -> Result<Vec<String>, String> {
+    let is_bad = |g: &String| g.trim().is_empty() || g.len() > 100 || g.contains('\0');
+    if genres.len() > MAX_GENRES || genres.iter().any(is_bad) {
+        return Err(format!("Invalid genres: {genres:?}"));
+    }
+    Ok(genres.to_vec())
 }
 
 /// Checks a rule of the user, before it is saved.
@@ -451,6 +463,7 @@ pub fn execute_plan_impl(
     let write_volume = plugin_enabled(&req.global.plugins, "volume_normalisation");
     let write_track_volume = write_volume && plugin_enabled(&req.global.plugins, "track_volume");
     let rules = TagRules::compile(&req.global.tag_rules)?;
+    let write_genres = plugin_enabled(&req.global.plugins, "genre_lookup");
 
     // Pass 1: validate everything. Nothing is written until all of it passes.
     let mut jobs: Vec<CopyJob> = Vec::new();
@@ -545,6 +558,11 @@ pub fn execute_plan_impl(
                 return Err(format!("Two tracks would be written to {target:?}"));
             }
 
+            let genres = match write_genres && !sub.genres.is_empty() {
+                true => Some(checked_genres(&sub.genres)?),
+                false => None,
+            };
+
             // Read again, as the song may have changed since the plan was made
             let remove = match rules.is_empty() {
                 true => Vec::new(),
@@ -581,6 +599,7 @@ pub fn execute_plan_impl(
                     lyrics,
                     album_gain: measured.map(|m| m.gain),
                     remove,
+                    genres,
                     track_gain: measured
                         .filter(|_| write_track_volume)
                         .and_then(|m| m.track_gain(&track.source_file)),
@@ -688,6 +707,7 @@ mod tests {
                 .to_vec(),
             noise_words: default_noise_words(),
             tag_rules: vec![],
+            genre_min_votes: 1,
         };
         let calculate = |existing_plan| {
             calculate_plan_impl(CalculatePlanRequest {
@@ -758,6 +778,7 @@ mod tests {
                         .to_vec(),
                     noise_words: default_noise_words(),
                     tag_rules: vec![],
+                    genre_min_votes: 1,
                 },
                 overrides: HashMap::new(),
                 existing_plan,
@@ -813,6 +834,7 @@ mod tests {
                         .collect(),
                     noise_words: vec![],
                     tag_rules: vec![],
+                    genre_min_votes: 1,
                 },
                 overrides: HashMap::new(),
                 existing_plan: None,
@@ -857,6 +879,7 @@ mod tests {
                 .to_vec(),
             noise_words: vec![],
             tag_rules: vec![],
+            genre_min_votes: 1,
         };
         let execute = || {
             let plan = calculate_plan_impl(CalculatePlanRequest {
@@ -901,7 +924,7 @@ mod tests {
     }
 
     #[test]
-    fn importing_leaves_out_unwanted_tags() {
+    fn importing_removes_unwanted_tags_and_writes_genres() {
         use id3::{TagLike, Version, frame::Comment};
         use music_varnisher::backend::tag_rules::TagRule;
         let root =
@@ -930,7 +953,7 @@ mod tests {
             frame: frame.to_owned(),
             pattern: pattern.to_owned(),
         };
-        let plugins = ["album_tagging", "track_sorting"].map(|name| PluginConfig {
+        let plugins = ["album_tagging", "track_sorting", "genre_lookup"].map(|name| PluginConfig {
             name: name.to_owned(),
             enabled: true,
             options: vec![],
@@ -940,6 +963,7 @@ mod tests {
             plugins: plugins.to_vec(),
             noise_words: vec![],
             tag_rules: vec![rule("COMM", "youtube"), rule("ID3v1", "")],
+            genre_min_votes: 1,
         };
         let calculate = |global: &GlobalSettings| {
             calculate_plan_impl(CalculatePlanRequest {
@@ -949,7 +973,11 @@ mod tests {
                 existing_plan: None,
             })
         };
-        let plan = calculate(&global).unwrap();
+        let mut plan = calculate(&global).unwrap();
+        // As the UI fills them in after the lookup
+        for sub in plan.subfolders.values_mut() {
+            sub.genres = vec!["jazz".to_owned(), "cool jazz".to_owned()];
+        }
         let sub = plan.subfolders.values().next().unwrap();
         let counts: Vec<(&str, usize)> = sub
             .unwanted_tags
@@ -980,6 +1008,7 @@ mod tests {
             0
         );
         assert_eq!(copied.artist.as_deref(), Some("Band"));
+        assert_eq!(copied.genres, ["jazz", "cool jazz"]);
         assert!(fs::read(&copy).unwrap().ends_with(b"audio"));
         assert_eq!(
             fs::read(&source).unwrap(),
@@ -1030,6 +1059,7 @@ mod tests {
             plugins: plugins.to_vec(),
             noise_words: vec![],
             tag_rules: vec![],
+            genre_min_votes: 1,
         };
         let calculate = |existing_plan: Option<Plan>| {
             calculate_plan_impl(CalculatePlanRequest {
@@ -1134,6 +1164,7 @@ mod tests {
             plugins: plugins.to_vec(),
             noise_words: vec![],
             tag_rules: vec![],
+            genre_min_votes: 1,
         };
         let mut plan = calculate_plan_impl(CalculatePlanRequest {
             source_folder: root.join("library"),
@@ -1197,6 +1228,7 @@ mod tests {
                 .to_vec(),
             noise_words: vec!["video".to_owned()],
             tag_rules: vec![],
+            genre_min_votes: 1,
         };
         let plan = calculate_plan_impl(CalculatePlanRequest {
             source_folder: root.join("library"),
