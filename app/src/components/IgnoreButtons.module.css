@@ -1,0 +1,43 @@
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.badge {
+  padding: 0.1rem 0.55rem;
+  font-size: 0.75rem;
+  border-radius: 999px;
+  background-color: #e4e4e7;
+  color: #3f3f46;
+}
+
+.btn {
+  padding: 0.1rem 0.5rem;
+  font-size: 0.75rem;
+  border: 1px solid #d4d4d8;
+  border-radius: 4px;
+  background-color: #ffffff;
+  color: #3f3f46;
+  cursor: pointer;
+}
+
+.btn:hover:not(:disabled) {
+  background-color: #f4f4f5;
+}
+
+.btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.summary {
+  margin: 0;
+  font-size: 0.88rem;
+  color: #52525b;
+}
+
+.ignoredFolder {
+  opacity: 0.55;
+  background-color: #f4f4f5;
+}

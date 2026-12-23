@@ -217,7 +217,8 @@ export function useAlbumLookups(cacheFile: string, onCancel?: () => void) {
 
   function findCovers(
     albums: { id: string; artist: string; album: string }[],
-    onFound: (id: string, cover: CoverOption) => void
+    onFound: (id: string, cover: CoverOption) => void,
+    retry = false
   ) {
     enqueue(
       albums.map(({ id, artist, album }) => ({
@@ -228,7 +229,8 @@ export function useAlbumLookups(cacheFile: string, onCancel?: () => void) {
           const { cover, ...rest } = await lookUpCover(
             artist,
             album,
-            cacheFile
+            cacheFile,
+            retry
           );
           return {
             ...rest,

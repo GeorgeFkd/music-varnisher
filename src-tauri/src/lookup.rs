@@ -60,7 +60,7 @@ fn look_up_album_impl(
 pub async fn look_up_cover(req: CoverLookupRequest) -> Result<CoverLookup, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let cache_dir = expand_tilde(&req.cache_file).with_file_name("covers");
-        let found = find_cover_cached(&MusicBrainz, &cache_dir, &req.artist, &req.album);
+        let found = find_cover_cached(&MusicBrainz, &cache_dir, &req.artist, &req.album, req.retry);
         let service_failed = matches!(found, Err(LookupError::Catalog(_)));
         let cover = found.map_err(|e| e.to_string()).and_then(|path| {
             let mut cover = option_from_image(&path)?;

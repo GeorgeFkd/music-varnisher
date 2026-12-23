@@ -165,3 +165,29 @@
 .disabled {
   opacity: 0.5;
 }
+
+.coverSearch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.searchBtn {
+  padding: 0.3rem 0.7rem;
+  border: 1px solid #d4d4d8;
+  border-radius: 6px;
+  background-color: #ffffff;
+  color: #18181b;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.searchBtn:hover:not(:disabled) {
+  border-color: #71717a;
+}
+
+.searchBtn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}

@@ -1,4 +1,4 @@
-import { useMemo, type MouseEvent } from "react";
+import { useMemo } from "react";
 import type {
   LyricsState,
   CoverChoice,
@@ -14,6 +14,8 @@ import {
   type LookupStates,
 } from "../hooks/useAlbumLookups";
 import { CoverChoices } from "./CoverChoices";
+import { IgnoreButtons, IgnoredSummary } from "./IgnoreButtons";
+import ignoreStyles from "./IgnoreButtons.module.css";
 import { LookupNote } from "./LookupNote";
 import { NameChoices } from "./NameChoices";
 import styles from "./SubfoldersSection.module.css";
@@ -71,15 +73,6 @@ export interface SubfoldersSectionProps {
   onIncludeAll: () => void;
 }
 
-/** A button inside a folder's summary, which doesn't open or close the folder. */
-function summaryAction(action: () => void) {
-  return (e: MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    action();
-  };
-}
-
 export function SubfoldersSection({
   folderScan,
   overrides,
@@ -125,19 +118,12 @@ export function SubfoldersSection({
             {!plan && " Click Calculate Changes to generate an editable plan."}
           </p>
 
-          {ignoredCount > 0 && (
-            <p className={styles.ignoredInfo}>
-              Ignoring {ignoredCount} of {folders.length} folder(s): they are
-              not calculated, looked up or copied.{" "}
-              <button
-                type="button"
-                className={styles.ignoreBtn}
-                onClick={onIncludeAll}
-              >
-                Include all
-              </button>
-            </p>
-          )}
+          <IgnoredSummary
+            count={ignoredCount}
+            total={folders.length}
+            effect="not calculated, looked up or copied"
+            onIncludeAll={onIncludeAll}
+          />
 
           {folders.length === 0 && (
             <p className={styles.info}>No MP3 subfolders were found in this folder.</p>
@@ -186,7 +172,7 @@ export function SubfoldersSection({
                 showReviewState ? styles.folderReview : "",
                 isReviewed ? styles.folderReviewed : "",
                 isModified ? styles.folderModified : "",
-                isIgnored ? styles.folderIgnored : "",
+                isIgnored ? ignoreStyles.ignoredFolder : "",
               ]
                 .filter(Boolean)
                 .join(" ");
@@ -219,36 +205,12 @@ export function SubfoldersSection({
                         edited
                       </span>
                     )}
-                    {isIgnored && (
-                      <span className={styles.badge}>ignored</span>
-                    )}
-                    <span className={styles.ignoreActions}>
-                      <button
-                        type="button"
-                        className={styles.ignoreBtn}
-                        onClick={summaryAction(() =>
-                          onSetIgnored(folder.id, !isIgnored)
-                        )}
-                      >
-                        {isIgnored ? "Include" : "Ignore"}
-                      </button>
-                      <button
-                        type="button"
-                        className={styles.ignoreBtn}
-                        title="Include only this folder and ignore the others"
-                        onClick={summaryAction(() => onIgnoreAllBut(folder.id))}
-                      >
-                        Only this
-                      </button>
-                      <button
-                        type="button"
-                        className={styles.ignoreBtn}
-                        title="Ignore only this folder and include the others"
-                        onClick={summaryAction(() => onIgnoreOnly(folder.id))}
-                      >
-                        All but this
-                      </button>
-                    </span>
+                    <IgnoreButtons
+                      isIgnored={isIgnored}
+                      onToggle={() => onSetIgnored(folder.id, !isIgnored)}
+                      onOnlyThis={() => onIgnoreAllBut(folder.id)}
+                      onAllButThis={() => onIgnoreOnly(folder.id)}
+                    />
                   </summary>
 
                   <div className={styles.folderBody}>

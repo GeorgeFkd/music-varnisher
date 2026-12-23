@@ -14,9 +14,14 @@ use crate::{backend::id3_wrapper::read_cover_data, paths::is_plain_name};
 /// Every track gets its own copy, so anything bigger is likely a mistake.
 pub const MAX_COVER_BYTES: u64 = 10 * 1024 * 1024;
 
-/// Images with these names (and any case) belong to the album.
+/// Images with these names (and any case) are most likely the cover of the album, so they come
+/// first. Other images of the folder are offered as well.
 const FOLDER_IMAGE_NAMES: &[&str] = &["cover", "folder", "front", "album"];
-const FOLDER_IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png"];
+/// JPEG and PNG are written as they are, the others as a PNG of their first frame, as players
+/// rarely show anything else.
+const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif", "webp", "bmp"];
+/// An animated GIF can be much bigger than the image that is made from it.
+const MAX_IMAGE_FILE_BYTES: u64 = 50 * 1024 * 1024;
 
 /// What can be said about a cover without keeping the image itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,39 +123,69 @@ pub fn to_cover(data: Vec<u8>) -> Result<Cover, String> {
     Ok(Cover { mime_type, data })
 }
 
+/// A JPEG or PNG as it is. Other images become a PNG of their first frame.
 pub fn read_image(path: &Path) -> Result<Cover, String> {
     let describe = |e: std::io::Error| format!("cannot read {path:?}: {e}");
     let mut data = Vec::new();
     fs::File::open(path)
         .map_err(describe)?
-        .take(MAX_COVER_BYTES + 1)
+        .take(MAX_IMAGE_FILE_BYTES + 1)
         .read_to_end(&mut data)
         .map_err(describe)?;
+    if data.len() as u64 > MAX_IMAGE_FILE_BYTES {
+        return Err(format!(
+            "cannot use {path:?}: the file is bigger than 50 MB"
+        ));
+    }
+    if image_type_and_size(&data).is_none() {
+        data = to_png(&data).map_err(|e| format!("cannot use {path:?}: {e}"))?;
+    }
     to_cover(data).map_err(|e| format!("cannot use {path:?}: {e}"))
 }
 
+/// The first frame of a GIF, WebP or BMP image.
+fn to_png(data: &[u8]) -> Result<Vec<u8>, String> {
+    let image = image::load_from_memory(data)
+        .map_err(|_| "it is not an image that can be used, or it is damaged".to_owned())?;
+    let mut png = Vec::new();
+    image
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|e| format!("it can't be turned into a PNG ({e})"))?;
+    Ok(png)
+}
+
 /// Images that belong to the album, sorted by name. Unusable ones are left out.
+/// The images next to the tracks, the usual names of covers first, otherwise by name.
 pub fn find_folder_images(dir: &Path) -> std::io::Result<Vec<(String, CoverInfo)>> {
     let mut images = Vec::new();
     for entry in fs::read_dir(dir)? {
-        let name = entry?.file_name().to_string_lossy().into_owned();
-        if is_folder_image(&name)
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.file_type()?.is_file()
+            && is_folder_image(&name)
             && let Ok(cover) = read_image(&dir.join(&name))
         {
             images.push((name, describe_cover(&cover.data)));
         }
     }
-    images.sort_by(|a, b| a.0.cmp(&b.0));
+    images.sort_by_cached_key(|(name, _)| (!has_cover_name(name), name.to_lowercase()));
     Ok(images)
 }
 
-fn is_folder_image(file_name: &str) -> bool {
-    file_name
-        .to_lowercase()
+fn has_cover_name(file_name: &str) -> bool {
+    let lower = file_name.to_lowercase();
+    lower
         .rsplit_once('.')
-        .is_some_and(|(name, extension)| {
-            FOLDER_IMAGE_NAMES.contains(&name) && FOLDER_IMAGE_EXTENSIONS.contains(&extension)
-        })
+        .is_some_and(|(name, _)| FOLDER_IMAGE_NAMES.contains(&name))
+}
+
+/// Not hidden ones, like the `._cover.jpg` files that macOS leaves on other disks.
+fn is_folder_image(file_name: &str) -> bool {
+    !file_name.starts_with('.')
+        && file_name
+            .to_lowercase()
+            .rsplit_once('.')
+            .is_some_and(|(_, extension)| IMAGE_EXTENSIONS.contains(&extension))
 }
 
 /// Loads a cover of the folder `dir`, and makes sure that it is still the same image.
@@ -207,15 +242,15 @@ mod tests {
     }
 
     #[test]
-    fn only_known_image_names_are_read() {
-        assert!(is_folder_image("Cover.JPG") && is_folder_image("folder.png"));
-        assert!(!is_folder_image("cover.txt") && !is_folder_image("me.jpg"));
+    fn only_images_of_the_folder_are_read() {
+        assert!(is_folder_image("Cover.JPG") && is_folder_image("me.gif"));
+        assert!(!is_folder_image("cover.txt") && !is_folder_image("._cover.jpg"));
         for source in [
             CoverSource::Folder {
                 file: "../cover.jpg".to_owned(),
             },
             CoverSource::Folder {
-                file: "private.jpg".to_owned(),
+                file: "private.txt".to_owned(),
             },
             CoverSource::Track {
                 file: "../a.mp3".to_owned(),
@@ -231,5 +266,39 @@ mod tests {
             let error = load_cover(Path::new("/"), &cover).unwrap_err();
             assert!(error.starts_with("invalid cover"), "{error}");
         }
+    }
+
+    #[test]
+    fn other_images_become_a_png_of_their_first_frame() {
+        let dir = std::env::temp_dir().join(format!("varnisher-gif-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let frame = image::RgbaImage::from_pixel(30, 20, image::Rgba([200, 10, 10, 255]));
+        frame
+            .save_with_format(dir.join("scan.gif"), image::ImageFormat::Gif)
+            .unwrap();
+        fs::write(dir.join("Folder.png"), test_image(1)).unwrap();
+        fs::write(dir.join("notes.txt"), b"text").unwrap();
+        fs::write(dir.join("broken.webp"), b"RIFF....WEBP").unwrap();
+
+        let cover = read_image(&dir.join("scan.gif")).unwrap();
+        assert_eq!(cover.mime_type, "image/png");
+        assert_eq!(describe_cover(&cover.data).size, Some((30, 20)));
+        assert!(read_image(&dir.join("broken.webp")).is_err());
+
+        let names: Vec<String> = find_folder_images(&dir)
+            .unwrap()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(names, ["Folder.png", "scan.gif"]);
+        let gif = CoverRef {
+            id: describe_cover(&cover.data).id,
+            source: CoverSource::Folder {
+                file: "scan.gif".to_owned(),
+            },
+        };
+        assert_eq!(load_cover(&dir, &gif).unwrap(), cover);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -320,6 +320,9 @@ pub struct CoverLookupRequest {
     pub album: String,
     /// Covers are kept in a folder next to it
     pub cache_file: String,
+    /// Asked for by the user, so a recent "none found" is not trusted
+    #[serde(default)]
+    pub retry: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

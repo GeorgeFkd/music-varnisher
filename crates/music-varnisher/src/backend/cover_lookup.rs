@@ -24,12 +24,14 @@ pub trait CoverCatalog {
     fn find_cover(&self, artist: &str, album: &str) -> Result<Option<Vec<u8>>, ErrorType>;
 }
 
-/// The path of the downloaded image inside `cache_dir`. Blocking.
+/// The path of the downloaded image inside `cache_dir`. Blocking. With `retry`, an album that
+/// had no cover a short while ago is searched again.
 pub fn find_cover_cached(
     catalog: &dyn CoverCatalog,
     cache_dir: &Path,
     artist: &str,
     album: &str,
+    retry: bool,
 ) -> Result<PathBuf, LookupError> {
     if !cache_dir.is_absolute() {
         let message = format!("the folder for covers needs a complete path: {cache_dir:?}");
@@ -49,7 +51,7 @@ pub fn find_cover_cached(
     let is_recent = fs::metadata(&marker)
         .and_then(|m| m.modified())
         .is_ok_and(|time| time.elapsed().is_ok_and(|age| age < FORGET_NOT_FOUND_AFTER));
-    if is_recent {
+    if is_recent && !retry {
         return Err(not_found());
     }
 
@@ -104,13 +106,20 @@ mod tests {
                 searches: Cell::new(0),
             };
             for album in ["Album", "ALBUM!"] {
-                let found = find_cover_cached(&catalog, &root.join(name), "Band\0Other", album);
+                let found =
+                    find_cover_cached(&catalog, &root.join(name), "Band\0Other", album, false);
                 assert_eq!(found.is_ok(), name == "found");
                 if let Ok(path) = found {
                     assert_eq!(fs::read(path).unwrap(), test_image(1));
                 }
             }
             assert_eq!(catalog.searches.get(), searches, "{name}");
+            // Asked for by the user
+            if name == "missing" {
+                let found = find_cover_cached(&catalog, &root.join(name), "Band", "Album", true);
+                assert!(found.is_err());
+                assert_eq!(catalog.searches.get(), 2);
+            }
         }
         fs::remove_dir_all(&root).unwrap();
     }

@@ -21,7 +21,7 @@ export interface CoverChoicesProps {
 
 const HINTS: Record<CoverReport["state"], string> = {
   same: "",
-  incomplete: "Tracks without a cover get this one:",
+  incomplete: "Tracks without a cover get the selected one:",
   different: "All tracks get the selected cover, click another one to change it:",
   playlist:
     "Every track has its own cover, so this looks like a playlist. Click one to use it for all tracks, choose an image of your own, or keep them as they are.",
@@ -35,6 +35,20 @@ function labelOf({ source, trackCount }: CoverOption): string {
   if (source.kind === "folder") return source.file;
   if (source.kind === "download") return "Found online";
   return source.path.split(/[/\\]/).pop() ?? "";
+}
+
+/** Images of the folder that may have several frames, of which only the first is used. */
+function isAnimatable(file: string): boolean {
+  return /\.(gif|webp)$/i.test(file);
+}
+
+/** Where an image comes from, if it isn't inside of the tracks. */
+function originOf({ source }: CoverOption): string | null {
+  if (source.kind === "download") return "Cover Art Archive";
+  if (source.kind !== "folder") return null;
+  return isAnimatable(source.file)
+    ? "From the folder, first frame"
+    : "From the folder";
 }
 
 /** Previews of the covers a folder could get. */
@@ -59,7 +73,12 @@ export function CoverChoices({
     try {
       const path = await open({
         title: "Choose a cover image",
-        filters: [{ name: "Images", extensions: ["jpg", "jpeg", "png"] }],
+        filters: [
+          {
+            name: "Images",
+            extensions: ["jpg", "jpeg", "png", "gif", "webp", "bmp"],
+          },
+        ],
       });
       if (typeof path === "string" && path) choose(await inspectImage(path));
     } catch (err) {
@@ -102,6 +121,9 @@ export function CoverChoices({
                 folder={folder}
                 option={option}
               />
+              {originOf(option) && (
+                <span className={styles.origin}>{originOf(option)}</span>
+              )}
               <span className={styles.label} title={labelOf(option)}>
                 {labelOf(option)}
               </span>

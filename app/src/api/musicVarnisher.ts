@@ -163,10 +163,12 @@ export function repairInPlace(
 export function lookUpCover(
   artist: string,
   album: string,
-  cacheFile: string
+  cacheFile: string,
+  /** Asked for by the user, so a recent "none found" is not trusted */
+  retry = false
 ): Promise<CoverLookup> {
   return invoke<CoverLookup>("look_up_cover", {
-    req: { artist, album, cacheFile },
+    req: { artist, album, cacheFile, retry },
   });
 }
 

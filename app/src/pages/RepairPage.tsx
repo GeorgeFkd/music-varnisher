@@ -6,6 +6,7 @@ import {
   type FolderState,
 } from "../hooks/useLibraryRepair";
 import { ErrorMessage } from "../components/ErrorMessage";
+import { IgnoredSummary } from "../components/IgnoreButtons";
 import { LookupProgress } from "../components/LookupProgress";
 import { Modal } from "../components/Modal";
 import { ProgressStatus } from "../components/ProgressStatus";
@@ -46,9 +47,11 @@ export function RepairPage({ mv }: RepairPageProps) {
 
   const count = (state: FolderState) =>
     folders.filter((f) => folderState(f.report) === state).length;
-  const toRepair = folders.filter((f) =>
-    f.report.fixes.some((fix) => fix.enabled)
+  const isIgnored = (name: string) => Boolean(repair.ignored[name]);
+  const toRepair = folders.filter(
+    (f) => !isIgnored(f.name) && f.report.fixes.some((fix) => fix.enabled)
   ).length;
+  const ignoredCount = folders.filter((f) => isIgnored(f.name)).length;
   // Folders that had problems stay visible once they are solved
   const visible = folders.filter(
     (f) =>
@@ -150,6 +153,13 @@ export function RepairPage({ mv }: RepairPageProps) {
               Show folders without problems
             </label>
           </div>
+          <IgnoredSummary
+            count={ignoredCount}
+            total={folders.length}
+            effect="not looked up or repaired"
+            disabled={isBusy}
+            onIncludeAll={repair.includeAll}
+          />
           {visible.map((folder) => (
             <RepairFolder key={folder.name} folder={folder} repair={repair} />
           ))}
@@ -226,6 +236,8 @@ export function RepairPage({ mv }: RepairPageProps) {
                 : `Copies the whole library (${formatSize(check.totalBytes)}) to “${check.copyName}” and repairs ${toRepair} folder(s).`}
               {count("choice") > 0 &&
                 " Problems that still need a choice stay as they are."}
+              {ignoredCount > 0 &&
+                ` ${ignoredCount} ignored folder(s) stay as they are.`}
             </span>
           )}
           <button

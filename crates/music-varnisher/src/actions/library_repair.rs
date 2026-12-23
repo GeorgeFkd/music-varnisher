@@ -126,6 +126,8 @@ pub struct FolderReport {
     pub is_album_missing: bool,
     /// Set if there is no cover anywhere, to look for one online
     pub cover_query: Option<CoverQuery>,
+    /// What to search for when the user asks for a cover. Only for albums with known names.
+    pub cover_search: Option<CoverQuery>,
     /// Tracks without timed lyrics, to look for them online
     pub lyrics_queries: Vec<LyricsQuery>,
     /// The songs don't all have the same album volume tags, so they should be measured
@@ -335,6 +337,13 @@ pub fn check_folder(
         }),
         _ => None,
     };
+    let cover_search = match (kind, &album_artist, &common_album) {
+        (FolderKind::Album, Some(artist), Some(album)) => Some(CoverQuery {
+            artist: artist.clone(),
+            album: album.clone(),
+        }),
+        _ => None,
+    };
     let new_cover = covers.chosen.clone().filter(|_| is_enabled(FixKind::Cover));
     let gets_cover = |track: &Track, cover: &CoverRef| {
         track
@@ -471,7 +480,9 @@ pub fn check_folder(
 
     for fix in &mut fixes {
         let is_kept = fix.cover.as_ref().is_some_and(|c| c.is_kept);
-        fix.enabled = !fix.needs_choice && !is_kept && is_enabled(fix.kind);
+        // A cover that was only offered, while the tracks keep the one they share
+        let changes_nothing = fix.cover.is_some() && fix.changes.is_empty();
+        fix.enabled = !fix.needs_choice && !is_kept && !changes_nothing && is_enabled(fix.kind);
     }
 
     let different = |new: &Option<String>, old: &Option<String>| new.clone().filter(|_| new != old);
@@ -514,6 +525,7 @@ pub fn check_folder(
             track_count: tracks.len() + unreadable.len(),
             is_album_missing,
             cover_query,
+            cover_search,
             lyrics_queries,
             needs_volume: needs_volume && !tracks.is_empty(),
             volume_problem,
@@ -649,7 +661,11 @@ fn cover_fix(
 ) -> Option<Fix> {
     let count = tracks.iter().filter(|t| t.cover.is_none()).count();
     let problem = match report.state {
-        CoverState::Same => return None,
+        CoverState::Same if report.options.len() < 2 => return None,
+        CoverState::Same => {
+            "All tracks share a cover. Another one was found online, choose it to use it."
+                .to_owned()
+        }
         CoverState::Missing if report.options.is_empty() && report.problem.is_none() => {
             return None;
         }
@@ -1154,6 +1170,55 @@ mod tests {
             write_tag_changes(&path.join(file), &changes).unwrap();
         }
         assert!(!check(&none, true).report.needs_volume);
+    }
+
+    #[test]
+    fn a_cover_found_online_is_only_offered_if_the_tracks_share_one() {
+        use crate::actions::cover_art::{CoverChoice, option_from_image};
+        use crate::backend::cover::{CoverRef, CoverSource, test_image, to_cover};
+        let dir = folder(
+            "repair-online-cover",
+            &[
+                ("01. One.mp3", "A", "B", "One", 1),
+                ("02. Two.mp3", "A", "B", "Two", 2),
+            ],
+        );
+        let path = dir.0.join("Folder");
+        let shared = TagChanges {
+            cover: Some(std::sync::Arc::new(to_cover(test_image(1)).unwrap())),
+            ..Default::default()
+        };
+        for file in ["01. One.mp3", "02. Two.mp3"] {
+            write_tag_changes(&path.join(file), &shared).unwrap();
+        }
+        let repair = check(&dir, &RepairDecisions::default());
+        assert!(repair.report.fixes.is_empty());
+        let search = repair.report.cover_search.as_ref().unwrap();
+        assert_eq!((search.artist.as_str(), search.album.as_str()), ("A", "B"));
+
+        // Downloads are kept outside of the library
+        let image = dir.0.join("download.png");
+        fs::write(&image, test_image(5)).unwrap();
+        let mut online = option_from_image(&image).unwrap();
+        online.source = CoverSource::Download { path: image };
+        let mut decisions = RepairDecisions {
+            online_cover: Some(online.clone()),
+            ..Default::default()
+        };
+        let repair = check(&dir, &decisions);
+        let fix = &repair.report.fixes[0];
+        assert_eq!(fix.kind, FixKind::Cover);
+        assert!(!fix.enabled && !fix.needs_choice && fix.changes.is_empty());
+        assert!(repair.tracks.iter().all(|t| !t.gets_cover));
+
+        decisions.cover = Some(CoverChoice::Use(CoverRef {
+            id: online.id.clone(),
+            source: online.source.clone(),
+        }));
+        let repair = check(&dir, &decisions);
+        let fix = &repair.report.fixes[0];
+        assert!(fix.enabled && fix.changes.len() == 2);
+        assert!(repair.tracks.iter().all(|t| t.gets_cover));
     }
 
     #[test]

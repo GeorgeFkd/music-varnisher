@@ -86,9 +86,13 @@ pub fn option_from_image(path: &Path) -> Result<CoverOption, String> {
     to_option(&info, source, 0).ok_or_else(|| format!("cannot use {path:?}"))
 }
 
-/// `tracks` are the file names with their current covers. `online` is one that was downloaded,
-/// which is only used if there is no other one. The first option is chosen by default, except
-/// for the cover of a single song of a playlist.
+/// `tracks` are the file names with their current covers. `online` is one that was downloaded.
+/// It is chosen by default only if there is no other cover, otherwise it is just offered, also
+/// when all tracks already share a cover.
+///
+/// Images of the folder come first, but are only chosen by default if there is nothing else.
+/// Otherwise the cover that most tracks have is chosen, except in a playlist, where the cover
+/// of a single song says nothing about the others.
 pub fn check_covers(
     dir: &Path,
     tracks: &[(&str, Option<&CoverInfo>)],
@@ -116,7 +120,9 @@ pub fn check_covers(
         needs_choice: false,
         problem: None,
     };
-    if tracks.is_empty() || (covers.len() == 1 && with_cover == tracks.len()) {
+    let is_same = covers.len() == 1 && with_cover == tracks.len();
+    let is_online_new = online.is_some_and(|o| !covers.iter().any(|(c, _, _)| c.id == o.id));
+    if tracks.is_empty() || (is_same && !is_online_new) {
         return Ok(report);
     }
 
@@ -125,31 +131,34 @@ pub fn check_covers(
         to_option(info, CoverSource::Track { file }, *count)
     });
     let mut from_folder: Vec<CoverOption> = Vec::new();
-    if covers.len() != 1 {
-        for (file, info) in find_folder_images(dir)? {
-            let is_known = covers.iter().any(|(c, _, _)| c.id == info.id)
-                || from_folder.iter().any(|o| o.id == info.id);
-            if !is_known {
-                from_folder.extend(to_option(&info, CoverSource::Folder { file }, 0));
-            }
+    for (file, info) in find_folder_images(dir)? {
+        let is_known = covers.iter().any(|(c, _, _)| c.id == info.id)
+            || from_folder.iter().any(|o| o.id == info.id);
+        if !is_known {
+            from_folder.extend(to_option(&info, CoverSource::Folder { file }, 0));
         }
     }
 
     let all_different = with_cover >= MIN_TRACKS_OF_PLAYLIST && covers.len() == with_cover;
-    (report.state, report.options) = match (covers.len(), from_folder.len()) {
-        (0, 0) => (CoverState::Missing, online.cloned().into_iter().collect()),
-        (0, 1) => (CoverState::Incomplete, from_folder),
-        (0, _) => (CoverState::Different, from_folder),
-        (1, _) => (CoverState::Incomplete, from_tracks.collect()),
-        // An image of the whole folder fits better than the ones of single songs
-        _ if is_playlist || all_different => (
-            CoverState::Playlist,
-            from_folder.into_iter().chain(from_tracks).collect(),
-        ),
-        _ => (
-            CoverState::Different,
-            from_tracks.chain(from_folder).collect(),
-        ),
+    // Used without asking, as there is nothing else
+    let is_only_image = covers.is_empty() && from_folder.len() == 1;
+    report.state = match (covers.len(), from_folder.len()) {
+        _ if is_same => CoverState::Same,
+        (0, 0) => CoverState::Missing,
+        (0, 1) | (1, _) => CoverState::Incomplete,
+        (0, _) => CoverState::Different,
+        _ if is_playlist || all_different => CoverState::Playlist,
+        _ => CoverState::Different,
+    };
+    let online = online.filter(|o| is_online_new && !from_folder.iter().any(|f| f.id == o.id));
+    report.options = match report.state {
+        CoverState::Missing => online.cloned().into_iter().collect(),
+        // Images for the whole album first, then the ones of single tracks
+        _ => from_folder
+            .into_iter()
+            .chain(online.cloned())
+            .chain(from_tracks)
+            .collect(),
     };
 
     match choice {
@@ -166,14 +175,18 @@ pub fn check_covers(
             }
             Err(e) => report.problem = Some(e),
         },
-        // The one that most tracks have, if they have any
         None => {
-            let is_arbitrary = |o: &&CoverOption| {
-                report.state == CoverState::Playlist
-                    && matches!(o.source, CoverSource::Track { .. })
+            let default = match report.state {
+                CoverState::Playlist => None,
+                CoverState::Missing => report.options.first(),
+                _ if is_only_image => report.options.first(),
+                // The one that most tracks have
+                _ => report
+                    .options
+                    .iter()
+                    .find(|o| matches!(o.source, CoverSource::Track { .. })),
             };
-            let first = report.options.first().filter(|o| !is_arbitrary(o));
-            report.chosen = first.map(CoverOption::to_ref);
+            report.chosen = default.map(CoverOption::to_ref);
         }
     }
     let is_open = match report.state {
@@ -258,7 +271,10 @@ mod tests {
         let dir = TempDir::new("fill-track", &[("cover.png", 9)]);
         let report = dir.check(&[0, 1, 1], None);
         assert_eq!(report.state, CoverState::Incomplete);
+        // The image of the folder is offered first, but not chosen
+        assert_eq!(ids(&report), [id(9), id(1)]);
         assert_eq!(chosen(&report), Some(id(1)));
+        assert!(!report.needs_choice);
 
         // Also if the extension is wrong, and the same image twice is only one
         let dir = TempDir::new("fill-folder", &[("Cover.JPG", 9), ("folder.png", 9)]);
@@ -274,18 +290,22 @@ mod tests {
         let dir = TempDir::new("different", &[("cover.png", 9)]);
         let report = dir.check(&[1, 2, 2], None);
         assert_eq!(report.state, CoverState::Different);
-        assert_eq!(ids(&report), [id(2), id(1), id(9)]);
+        assert_eq!(ids(&report), [id(9), id(2), id(1)]);
         assert_eq!((chosen(&report), report.needs_choice), (Some(id(2)), false));
 
         let kept = dir.check(&[1, 2, 2], Some(&CoverChoice::Keep));
         assert!(kept.is_kept && !kept.needs_choice && kept.chosen.is_none());
 
-        let dir = TempDir::new("two-images", &[("cover.png", 8), ("front.png", 9)]);
-        assert_eq!(chosen(&dir.check(&[0], None)), Some(id(8)));
+        // Which of several images is the cover can't be told
+        let dir = TempDir::new("two-images", &[("scan.png", 7), ("front.png", 9)]);
+        let report = dir.check(&[0], None);
+        assert_eq!(report.state, CoverState::Different);
+        assert_eq!(ids(&report), [id(9), id(7)]);
+        assert!(report.chosen.is_none() && report.needs_choice);
         let playlist = dir.check(&[1, 2, 3], None);
         assert_eq!(playlist.state, CoverState::Playlist);
-        assert_eq!(chosen(&playlist), Some(id(8)));
-        assert_eq!(ids(&playlist)[..2], [id(8), id(9)]);
+        assert!(playlist.chosen.is_none() && playlist.needs_choice);
+        assert_eq!(ids(&playlist), [id(9), id(7), id(1), id(2), id(3)]);
     }
 
     #[test]
@@ -293,7 +313,7 @@ mod tests {
         let dir = TempDir::new("playlist", &[("me.png", 7)]);
         let report = dir.check(&[1, 2, 3, 0], None);
         assert_eq!(report.state, CoverState::Playlist);
-        assert_eq!(ids(&report), [id(1), id(2), id(3)]);
+        assert_eq!(ids(&report), [id(7), id(1), id(2), id(3)]);
         assert!(report.chosen.is_none() && report.needs_choice);
         assert_eq!(dir.check(&[1, 2], None).state, CoverState::Different);
         let marked = dir.check_as(&[1, 2, 2], None, true, None);
@@ -314,21 +334,38 @@ mod tests {
 
     #[test]
     fn downloaded_cover_is_only_used_if_there_is_none() {
-        let dir = TempDir::new("missing", &[("download.png", 5), ("cover.jpg", 0)]);
+        let dir = TempDir::new("missing", &[("cover.jpg", 0)]);
         fs::write(dir.0.join("cover.jpg"), b"not an image").unwrap();
         let report = dir.check(&[0, 0], None);
         assert_eq!(report.state, CoverState::Missing);
         assert!(!report.needs_choice);
 
-        let online = option_from_image(&dir.0.join("download.png")).unwrap();
+        // Downloads are kept elsewhere
+        let downloads = TempDir::new("downloads", &[("download.png", 5)]);
+        let online = option_from_image(&downloads.0.join("download.png")).unwrap();
         let report = dir.check_as(&[0, 0], None, false, Some(&online));
         assert_eq!(ids(&report), [id(5)]);
         assert_eq!((chosen(&report), report.needs_choice), (Some(id(5)), false));
-        assert!(
-            dir.check_as(&[1, 0], None, false, Some(&online))
-                .options
-                .len()
-                == 1
-        );
+        // Otherwise it is offered after the images of the folder, but not chosen
+        let report = dir.check_as(&[1, 0], None, false, Some(&online));
+        assert_eq!(ids(&report), [id(5), id(1)]);
+        assert_eq!(chosen(&report), Some(id(1)));
+        let dir = TempDir::new("offered", &[("front.png", 9)]);
+        let report = dir.check_as(&[1, 2, 2], None, false, Some(&online));
+        assert_eq!(ids(&report), [id(9), id(5), id(2), id(1)]);
+        assert_eq!(chosen(&report), Some(id(2)));
+
+        // Also when the tracks share one, which they keep unless it is chosen
+        let report = dir.check_as(&[1, 1], None, false, Some(&online));
+        assert_eq!(report.state, CoverState::Same);
+        assert_eq!(ids(&report), [id(9), id(5), id(1)]);
+        assert_eq!((chosen(&report), report.needs_choice), (Some(id(1)), false));
+        let choice = CoverChoice::Use(online.to_ref());
+        let report = dir.check_as(&[1, 1], Some(&choice), false, Some(&online));
+        assert_eq!(chosen(&report), Some(id(5)));
+        // The same image as the tracks is nothing new
+        let same = option_from_image(&dir.0.join("front.png")).unwrap();
+        let report = dir.check_as(&[9, 9], None, false, Some(&same));
+        assert!(report.options.is_empty());
     }
 }

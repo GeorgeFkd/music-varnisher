@@ -10,6 +10,7 @@ import {
 } from "../api/musicVarnisher.ts";
 import type {
   ExecuteProgress,
+  Fix,
   FixKind,
   FolderReport,
   InPlaceResult,
@@ -35,10 +36,21 @@ export interface RepairFolderEntry {
   initialState: FolderState;
 }
 
+/** A cover that is only offered, while the tracks keep the one they share. */
+function isOnlyOffered(fix: Fix): boolean {
+  return fix.cover !== null && fix.changes.length === 0 && !fix.needsChoice;
+}
+
 export function folderState(report: FolderReport): FolderState {
   if (report.fixes.some((fix) => fix.needsChoice)) return "choice";
-  if (report.fixes.length > 0 || report.unreadable.length > 0) return "ready";
+  const problems = report.fixes.filter((fix) => !isOnlyOffered(fix));
+  if (problems.length > 0 || report.unreadable.length > 0) return "ready";
   return "fine";
+}
+
+/** Fixes that change something, or that need a choice. */
+export function problemCount(report: FolderReport): number {
+  return report.fixes.filter((fix) => !isOnlyOffered(fix)).length;
 }
 
 const NO_DECISIONS: RepairDecisions = {
@@ -96,6 +108,8 @@ export function useLibraryRepair(mv: MusicVarnisher) {
   const searchedLyrics = useRef<Record<string, string>>({});
   // Measured once per check, as the songs don't change in the meantime
   const measuredFolders = useRef<Set<string>>(new Set());
+  // Folders that are left out of lookups and repairing
+  const [ignored, setIgnored] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     const unlisten = listen<ExecuteProgress>("repair-progress", (event) => {
@@ -125,6 +139,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
     latestRequest.current = {};
     searchedCovers.current = {};
     searchedLyrics.current = {};
+    setIgnored({});
     updateCheck(null);
     updateFolders(() => []);
     setResult(null);
@@ -392,8 +407,75 @@ export function useLibraryRepair(mv: MusicVarnisher) {
   function decisionsToApply(): Record<string, RepairDecisions> {
     return Object.fromEntries(
       folders
-        .filter((f) => folderState(f.report) !== "fine")
+        .filter((f) => folderState(f.report) !== "fine" && !ignored[f.name])
         .map((f) => [f.name, f.decisions])
+    );
+  }
+
+  /**
+   * Ignored folders stop their lookups. Folders that are included again are looked up again,
+   * as their lookups may have been stopped.
+   */
+  function changeIgnored(next: Record<string, boolean>) {
+    const included = [];
+    for (const folder of latestFolders.current) {
+      const { name } = folder;
+      if (next[name] && !ignored[name]) {
+        lookups.skip("album", name);
+        lookups.skip("cover", name);
+        lookups.skip("lyrics", name);
+        measuring.skip("volume", name);
+        delete searchedCovers.current[name];
+        delete searchedLyrics.current[name];
+        measuredFolders.current.delete(name);
+      } else if (!next[name] && ignored[name]) {
+        included.push(folder);
+      }
+    }
+    setIgnored(next);
+    const libraryFolder = latestCheck.current?.libraryFolder;
+    if (included.length === 0 || !libraryFolder) return;
+    lookups.findAlbums(
+      libraryFolder,
+      included
+        .filter((f) => f.report.isAlbumMissing && !f.decisions.onlineAlbum)
+        .filter(() => isPluginOn(mv.global, "album_lookup"))
+        .map(({ name }) => ({ id: name, name })),
+      (name, album) => void recheck(name, { onlineAlbum: album })
+    );
+    findMissingCovers(included.filter((f) => !f.decisions.onlineCover));
+    findMissingLyrics(included);
+    measureMissingVolumes(included.filter((f) => !f.decisions.measuredGain));
+  }
+
+  function setFolderIgnored(name: string, isIgnored: boolean) {
+    changeIgnored({ ...ignored, [name]: isIgnored });
+  }
+
+  function ignoreAllBut(name: string) {
+    changeIgnored(
+      Object.fromEntries(folders.map((f) => [f.name, f.name !== name]))
+    );
+  }
+
+  function ignoreOnly(name: string) {
+    changeIgnored({ [name]: true });
+  }
+
+  function includeAll() {
+    changeIgnored({});
+  }
+
+  /** Asked for by the user, also if the folder has covers, and also if none was found lately. */
+  function searchCover(name: string) {
+    const folder = latestFolders.current.find((f) => f.name === name);
+    const query = folder?.report.coverSearch;
+    if (!query) return;
+    searchedCovers.current[name] = JSON.stringify(query);
+    lookups.findCovers(
+      [{ id: name, ...query }],
+      (found, cover) => void recheck(found, { onlineCover: cover }),
+      true
     );
   }
 
@@ -468,6 +550,12 @@ export function useLibraryRepair(mv: MusicVarnisher) {
     toggleFix,
     createCopy,
     changeLibrary,
+    ignored,
+    setFolderIgnored,
+    ignoreAllBut,
+    ignoreOnly,
+    includeAll,
+    searchCover,
   };
 }
 

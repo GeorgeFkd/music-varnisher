@@ -2,11 +2,14 @@ import { useState, type FormEvent } from "react";
 import type { Fix, FolderKind, NumberSource } from "../types/musicVarnisher.ts";
 import {
   folderState,
+  problemCount,
   type LibraryRepair,
   type RepairFolderEntry,
 } from "../hooks/useLibraryRepair";
 import { lookupState } from "../hooks/useAlbumLookups";
 import { CoverChoices } from "./CoverChoices";
+import { IgnoreButtons } from "./IgnoreButtons";
+import ignoreStyles from "./IgnoreButtons.module.css";
 import { LookupNote } from "./LookupNote";
 import { NameChoices } from "./NameChoices";
 import styles from "./RepairFolder.module.css";
@@ -33,14 +36,62 @@ export interface RepairFolderProps {
   repair: LibraryRepair;
 }
 
+/** Searches the Cover Art Archive for this folder, when the user asks for it. */
+function CoverSearch({
+  folder,
+  repair,
+}: {
+  folder: string;
+  repair: LibraryRepair;
+}) {
+  const report = repair.folders.find((f) => f.name === folder)?.report;
+  const state = lookupState(repair.lookups.states, "cover", folder);
+  const hasCoverFix = report?.fixes.some((fix) => fix.kind === "cover");
+  const query = report?.coverSearch;
+  return (
+    <div className={styles.coverSearch}>
+      <button
+        type="button"
+        className={styles.searchBtn}
+        disabled={!query || repair.isBusy || state?.status === "pending"}
+        title={
+          query
+            ? `Searches for “${query.album}” by ${query.artist}`
+            : "Needs the artist and album names of the folder first"
+        }
+        onClick={() => repair.searchCover(folder)}
+      >
+        Search Cover Art Archive
+      </button>
+      {!query && (
+        <span className={styles.note}>
+          Needs the artist and album names first.
+        </span>
+      )}
+      {/* Otherwise the cover fix shows it */}
+      {!hasCoverFix && (
+        <LookupNote className={styles.note} kind="cover" state={state} />
+      )}
+    </div>
+  );
+}
+
 export function RepairFolder({ folder, repair }: RepairFolderProps) {
   const { name, report, initialState } = folder;
   const state = folderState(report);
+  const isIgnored = Boolean(repair.ignored[name]);
+  const folderClass = [
+    styles.folder,
+    state === "choice" && !isIgnored ? styles.needsChoice : "",
+    isIgnored ? ignoreStyles.ignoredFolder : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <details
-      className={`${styles.folder} ${state === "choice" ? styles.needsChoice : ""}`}
-      open={initialState === "choice" || undefined}
+      className={folderClass}
+      open={(initialState === "choice" && !isIgnored) || undefined}
     >
       <summary className={styles.summary}>
         <span className={styles.name} title={name}>
@@ -49,60 +100,79 @@ export function RepairFolder({ folder, repair }: RepairFolderProps) {
         <span className={styles.badge}>{report.trackCount} track(s)</span>
         <span className={`${styles.badge} ${styles[state]}`}>
           {state === "choice" && "needs a choice"}
-          {state === "ready" && `${report.fixes.length} problem(s)`}
+          {state === "ready" && `${problemCount(report)} problem(s)`}
           {state === "fine" && "fine"}
         </span>
+        <IgnoreButtons
+          isIgnored={isIgnored}
+          disabled={repair.isBusy}
+          onToggle={() => repair.setFolderIgnored(name, !isIgnored)}
+          onOnlyThis={() => repair.ignoreAllBut(name)}
+          onAllButThis={() => repair.ignoreOnly(name)}
+        />
       </summary>
 
-      <div className={styles.body}>
-        <label className={styles.kind}>
-          This folder is
-          <select
-            className={styles.select}
-            value={report.kind}
-            disabled={repair.isBusy}
-            onChange={(e) =>
-              repair.decide(name, { kind: e.target.value as FolderKind })
-            }
-          >
-            <option value="album">an album</option>
-            <option value="playlist">a playlist</option>
-          </select>
-          {report.kind === "playlist" && (
-            <span className={styles.note}>
-              Its tracks keep their own artists and albums.
-            </span>
+      {isIgnored ? (
+        <div className={styles.body}>
+          <p className={styles.note}>
+            Ignored: this folder is not looked up or repaired.
+          </p>
+        </div>
+      ) : (
+        <div className={styles.body}>
+          <label className={styles.kind}>
+            This folder is
+            <select
+              className={styles.select}
+              value={report.kind}
+              disabled={repair.isBusy}
+              onChange={(e) =>
+                repair.decide(name, { kind: e.target.value as FolderKind })
+              }
+            >
+              <option value="album">an album</option>
+              <option value="playlist">a playlist</option>
+            </select>
+            {report.kind === "playlist" && (
+              <span className={styles.note}>
+                Its tracks keep their own artists and albums.
+              </span>
+            )}
+          </label>
+
+          {report.kind === "album" && (
+            <CoverSearch folder={name} repair={repair} />
           )}
-        </label>
 
-        {report.unreadable.length > 0 && (
-          <p className={styles.warning}>
-            The tags can't be read, so these stay as they are:{" "}
-            {report.unreadable.join(", ")}
-          </p>
-        )}
+          {report.unreadable.length > 0 && (
+            <p className={styles.warning}>
+              The tags can't be read, so these stay as they are:{" "}
+              {report.unreadable.join(", ")}
+            </p>
+          )}
 
-        <LookupNote
-          className={styles.note}
-          kind="lyrics"
-          state={lookupState(repair.lookups.states, "lyrics", name)}
-        />
-        <LookupNote
-          className={styles.note}
-          kind="volume"
-          state={lookupState(repair.measuring.states, "volume", name)}
-        />
-        {report.volumeProblem && (
-          <p className={styles.warning}>
-            The measured volume can&apos;t be used, as {report.volumeProblem}.
-            Check the library again.
-          </p>
-        )}
+          <LookupNote
+            className={styles.note}
+            kind="lyrics"
+            state={lookupState(repair.lookups.states, "lyrics", name)}
+          />
+          <LookupNote
+            className={styles.note}
+            kind="volume"
+            state={lookupState(repair.measuring.states, "volume", name)}
+          />
+          {report.volumeProblem && (
+            <p className={styles.warning}>
+              The measured volume can&apos;t be used, as {report.volumeProblem}.
+              Check the library again.
+            </p>
+          )}
 
-        {report.fixes.map((fix) => (
-          <FixRow key={fix.kind} folder={name} fix={fix} repair={repair} />
-        ))}
-      </div>
+          {report.fixes.map((fix) => (
+            <FixRow key={fix.kind} folder={name} fix={fix} repair={repair} />
+          ))}
+        </div>
+      )}
     </details>
   );
 }

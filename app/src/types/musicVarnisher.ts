@@ -177,6 +177,8 @@ export interface FolderReport {
   trackCount: number;
   isAlbumMissing: boolean;
   coverQuery: { artist: string; album: string } | null;
+  /** What to search for when the user asks for a cover, only for albums with known names */
+  coverSearch: { artist: string; album: string } | null;
   lyricsQueries: LyricsQuery[];
   needsVolume: boolean;
   volumeProblem: string | null;
