@@ -24,6 +24,7 @@ pub fn run() {
             commands::scan_music_folder,
             commands::calculate_plan,
             commands::remove_artist_from_tracks,
+            commands::check_tag_rule,
             commands::execute_plan,
             lookup::look_up_album,
             lookup::look_up_cover,

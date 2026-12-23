@@ -1,5 +1,6 @@
 import type { MusicVarnisher } from "../hooks/useMusicVarnisher";
 import { ErrorMessage } from "../components/ErrorMessage";
+import { TagRulesSetting } from "../components/TagRulesSetting";
 import { WordListSetting } from "../components/WordListSetting";
 
 export interface SettingsPageProps {
@@ -25,6 +26,8 @@ export function SettingsPage({ mv }: SettingsPageProps) {
         defaultWords={mv.defaultNoiseWords}
         onChange={mv.setNoiseWords}
       />
+
+      <TagRulesSetting rules={mv.global.tagRules} onChange={mv.setTagRules} />
     </>
   );
 }

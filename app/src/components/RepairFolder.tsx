@@ -23,6 +23,7 @@ const FIX_LABELS: Record<Fix["kind"], string> = {
   numbers: "Track numbers",
   lyrics: "Lyrics",
   volume: "Volume",
+  tags: "Unwanted tags",
 };
 
 const SOURCE_LABELS: Record<NumberSource, string> = {

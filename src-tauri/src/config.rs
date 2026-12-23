@@ -127,6 +127,10 @@ mod tests {
                     options: vec![],
                 }],
                 noise_words: vec!["karaoke".to_owned()],
+                tag_rules: vec![music_varnisher::backend::tag_rules::TagRule {
+                    frame: "COMM".to_owned(),
+                    pattern: "youtube".to_owned(),
+                }],
             },
         };
         write_config(&path, &config).unwrap();
@@ -139,6 +143,7 @@ mod tests {
         assert_eq!(loaded.global.destination_folder, "/organized");
         assert!(loaded.global.plugins[0].enabled);
         assert_eq!(loaded.global.noise_words, ["karaoke"]);
+        assert_eq!(loaded.global.tag_rules, config.global.tag_rules);
         clean_up(&path);
     }
 

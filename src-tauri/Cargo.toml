@@ -30,3 +30,6 @@ tauri = { version = "2.13.0", features = [] }
 tauri-plugin-log = "2"
 music-varnisher = { path = "../crates/music-varnisher"}
 tauri-plugin-dialog = "2.8.4"
+
+[dev-dependencies]
+id3 = "1.17.6"

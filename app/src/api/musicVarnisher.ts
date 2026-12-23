@@ -21,6 +21,7 @@ import type {
   PlannedTrack,
   RepairDecisions,
   RepairResult,
+  TagRule,
 } from "../types/musicVarnisher.ts";
 
 export type { FolderScan };
@@ -86,10 +87,11 @@ export function checkLibrary(
   noiseWords: string[],
   uniformNames: boolean,
   trackVolume: boolean,
+  tagRules: TagRule[],
   decisions: Record<string, RepairDecisions>
 ): Promise<LibraryCheck> {
   return invoke<LibraryCheck>("check_library", {
-    req: { libraryFolder, noiseWords, uniformNames, trackVolume, decisions },
+    req: { libraryFolder, noiseWords, uniformNames, trackVolume, tagRules, decisions },
   });
 }
 
@@ -99,10 +101,11 @@ export function checkLibraryFolder(
   noiseWords: string[],
   uniformNames: boolean,
   trackVolume: boolean,
+  tagRules: TagRule[],
   decisions: RepairDecisions
 ): Promise<FolderReport> {
   return invoke<FolderReport>("check_library_folder", {
-    req: { libraryFolder, folder, noiseWords, uniformNames, trackVolume, decisions },
+    req: { libraryFolder, folder, noiseWords, uniformNames, trackVolume, tagRules, decisions },
   });
 }
 
@@ -112,6 +115,7 @@ export function createRepairedCopy(
   noiseWords: string[],
   uniformNames: boolean,
   trackVolume: boolean,
+  tagRules: TagRule[],
   decisions: Record<string, RepairDecisions>,
   officialVideosFile: string
 ): Promise<RepairResult> {
@@ -122,6 +126,7 @@ export function createRepairedCopy(
       noiseWords,
       uniformNames,
       trackVolume,
+      tagRules,
       decisions,
       officialVideosFile,
     },
@@ -144,6 +149,7 @@ export function repairInPlace(
   noiseWords: string[],
   uniformNames: boolean,
   trackVolume: boolean,
+  tagRules: TagRule[],
   decisions: Record<string, RepairDecisions>,
   officialVideosFile: string
 ): Promise<InPlaceResult> {
@@ -154,6 +160,7 @@ export function repairInPlace(
       noiseWords,
       uniformNames,
       trackVolume,
+      tagRules,
       decisions,
       officialVideosFile,
     },
@@ -213,4 +220,9 @@ export function lookUpLyrics(
   return invoke<LyricsLookup>("look_up_lyrics", {
     req: { parentFolder, folder, tracks, cacheFile },
   });
+}
+
+/** Fails with an explanation if the rule can't be used. */
+export function checkTagRule(rule: TagRule): Promise<void> {
+  return invoke<void>("check_tag_rule", { rule });
 }

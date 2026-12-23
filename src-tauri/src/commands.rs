@@ -11,6 +11,7 @@ use music_varnisher::backend::id3_wrapper::{
 use music_varnisher::backend::loudness::MeasuredGain;
 use music_varnisher::backend::lyrics::{LyricsState, load_lyrics};
 use music_varnisher::backend::scanner::{FolderScan, scan};
+use music_varnisher::backend::tag_rules::{TagRule, TagRules, check_rule};
 use music_varnisher::backend::video_list::{OfficialVideo, update_video_list};
 use music_varnisher::ids::*;
 use music_varnisher::paths::*;
@@ -255,11 +256,27 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
     let handles_lyrics = plugin_enabled(&req.global.plugins, "lyrics_lookup");
     let handles_volume = plugin_enabled(&req.global.plugins, "volume_normalisation");
     let track_volume = handles_volume && plugin_enabled(&req.global.plugins, "track_volume");
+    // Checked by `calculate_plan_impl`
+    let rules = TagRules::compile(&req.global.tag_rules).unwrap_or_default();
+    let mut unwanted: Vec<UnwantedCount> = Vec::new();
     let mut lyrics_states: HashMap<String, LyricsState> = HashMap::new();
     let mut gains = Vec::new();
-    if handles_lyrics || handles_volume {
+    if handles_lyrics || handles_volume || !rules.is_empty() {
         for entry in &entries {
             let tags = read_track_tags(&entry.path()).ok();
+            let found = tags.as_ref().map(|t| rules.unwanted(&t.frames));
+            let mut labels: Vec<String> = found
+                .unwrap_or_default()
+                .iter()
+                .map(|u| u.key.label())
+                .collect();
+            labels.dedup();
+            for tag in labels {
+                match unwanted.iter_mut().find(|u| u.tag == tag) {
+                    Some(count) => count.songs += 1,
+                    None => unwanted.push(UnwantedCount { tag, songs: 1 }),
+                }
+            }
             let name = entry.file_name().to_string_lossy().into_owned();
             gains.push(
                 tags.as_ref()
@@ -366,7 +383,14 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
         cover,
         needs_volume,
         measured_gain,
+        unwanted_tags: unwanted,
     })
+}
+
+/// Checks a rule of the user, before it is saved.
+#[tauri::command]
+pub fn check_tag_rule(rule: TagRule) -> Result<(), String> {
+    check_rule(&rule)
 }
 
 /// True if the songs of the folder are exactly the measured ones, and are unchanged.
@@ -391,6 +415,7 @@ pub fn calculate_plan_impl(req: CalculatePlanRequest) -> Result<Plan, String> {
         return Err(format!("Invalid source folder: {:?}", req.source_folder));
     }
 
+    TagRules::compile(&req.global.tag_rules)?;
     let mut subfolders = HashMap::new();
     for entry in fs::read_dir(root).map_err(|e| e.to_string())? {
         let dir = entry.map_err(|e| e.to_string())?.path();
@@ -425,6 +450,7 @@ pub fn execute_plan_impl(
     let write_lyrics = plugin_enabled(&req.global.plugins, "lyrics_lookup");
     let write_volume = plugin_enabled(&req.global.plugins, "volume_normalisation");
     let write_track_volume = write_volume && plugin_enabled(&req.global.plugins, "track_volume");
+    let rules = TagRules::compile(&req.global.tag_rules)?;
 
     // Pass 1: validate everything. Nothing is written until all of it passes.
     let mut jobs: Vec<CopyJob> = Vec::new();
@@ -519,6 +545,17 @@ pub fn execute_plan_impl(
                 return Err(format!("Two tracks would be written to {target:?}"));
             }
 
+            // Read again, as the song may have changed since the plan was made
+            let remove = match rules.is_empty() {
+                true => Vec::new(),
+                false => read_track_tags(&source)
+                    .map(|t| rules.unwanted(&t.frames))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|u| u.key)
+                    .collect(),
+            };
+
             let video = OfficialVideo {
                 artist: artist_opt(&sub.artist).map(str::to_owned),
                 title: track.title.clone(),
@@ -543,6 +580,7 @@ pub fn execute_plan_impl(
                     cover: cover.clone(),
                     lyrics,
                     album_gain: measured.map(|m| m.gain),
+                    remove,
                     track_gain: measured
                         .filter(|_| write_track_volume)
                         .and_then(|m| m.track_gain(&track.source_file)),
@@ -649,6 +687,7 @@ mod tests {
                 })
                 .to_vec(),
             noise_words: default_noise_words(),
+            tag_rules: vec![],
         };
         let calculate = |existing_plan| {
             calculate_plan_impl(CalculatePlanRequest {
@@ -718,6 +757,7 @@ mod tests {
                         })
                         .to_vec(),
                     noise_words: default_noise_words(),
+                    tag_rules: vec![],
                 },
                 overrides: HashMap::new(),
                 existing_plan,
@@ -772,6 +812,7 @@ mod tests {
                         })
                         .collect(),
                     noise_words: vec![],
+                    tag_rules: vec![],
                 },
                 overrides: HashMap::new(),
                 existing_plan: None,
@@ -815,6 +856,7 @@ mod tests {
                 })
                 .to_vec(),
             noise_words: vec![],
+            tag_rules: vec![],
         };
         let execute = || {
             let plan = calculate_plan_impl(CalculatePlanRequest {
@@ -859,6 +901,98 @@ mod tests {
     }
 
     #[test]
+    fn importing_leaves_out_unwanted_tags() {
+        use id3::{TagLike, Version, frame::Comment};
+        use music_varnisher::backend::tag_rules::TagRule;
+        let root =
+            std::env::temp_dir().join(format!("varnisher-import-unwanted-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("library/Folder");
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("A.mp3");
+        // An ID3v1 tag at the end, as downloaders leave it
+        let mut bytes = b"audio".to_vec();
+        bytes.extend(b"TAG");
+        bytes.resize(bytes.len() + 125, 0);
+        fs::write(&source, &bytes).unwrap();
+        let mut tag = id3::Tag::new();
+        tag.set_artist("Band");
+        tag.set_album("Album");
+        tag.add_frame(Comment {
+            lang: "eng".to_owned(),
+            description: String::new(),
+            text: "https://www.youtube.com/watch?v=1".to_owned(),
+        });
+        tag.write_to_path(&source, Version::Id3v24).unwrap();
+        let before = fs::read(&source).unwrap();
+
+        let rule = |frame: &str, pattern: &str| TagRule {
+            frame: frame.to_owned(),
+            pattern: pattern.to_owned(),
+        };
+        let plugins = ["album_tagging", "track_sorting"].map(|name| PluginConfig {
+            name: name.to_owned(),
+            enabled: true,
+            options: vec![],
+        });
+        let mut global = GlobalSettings {
+            destination_folder: root.join("out").to_string_lossy().into_owned(),
+            plugins: plugins.to_vec(),
+            noise_words: vec![],
+            tag_rules: vec![rule("COMM", "youtube"), rule("ID3v1", "")],
+        };
+        let calculate = |global: &GlobalSettings| {
+            calculate_plan_impl(CalculatePlanRequest {
+                source_folder: root.join("library"),
+                global: global.clone(),
+                overrides: HashMap::new(),
+                existing_plan: None,
+            })
+        };
+        let plan = calculate(&global).unwrap();
+        let sub = plan.subfolders.values().next().unwrap();
+        let counts: Vec<(&str, usize)> = sub
+            .unwanted_tags
+            .iter()
+            .map(|u| (u.tag.as_str(), u.songs))
+            .collect();
+        assert_eq!(counts, [("COMM", 1), ("ID3v1", 1)]);
+
+        execute_plan_impl(
+            ExecutePlanRequest {
+                source_folder: plan.source_folder.clone(),
+                global: global.clone(),
+                overrides: HashMap::new(),
+                plan: plan.clone(),
+                official_videos_file: String::new(),
+            },
+            |_| {},
+        )
+        .unwrap();
+        let copy = root.join("out").join(&sub.tracks[0].target_relative_path);
+        let copied = read_track_tags(&copy).unwrap();
+        let labels: Vec<String> = copied.frames.iter().map(|(k, _)| k.label()).collect();
+        assert_eq!(
+            labels
+                .iter()
+                .filter(|l| *l == "COMM" || *l == "ID3v1")
+                .count(),
+            0
+        );
+        assert_eq!(copied.artist.as_deref(), Some("Band"));
+        assert!(fs::read(&copy).unwrap().ends_with(b"audio"));
+        assert_eq!(
+            fs::read(&source).unwrap(),
+            before,
+            "the source is not changed"
+        );
+
+        global.tag_rules = vec![rule("APIC", "")];
+        assert!(calculate(&global).unwrap_err().contains("APIC"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn importing_writes_the_measured_volume() {
         use music_varnisher::backend::loudness::{MeasuredFile, ReplayGain};
         let root =
@@ -895,6 +1029,7 @@ mod tests {
             destination_folder: root.join("out").to_string_lossy().into_owned(),
             plugins: plugins.to_vec(),
             noise_words: vec![],
+            tag_rules: vec![],
         };
         let calculate = |existing_plan: Option<Plan>| {
             calculate_plan_impl(CalculatePlanRequest {
@@ -998,6 +1133,7 @@ mod tests {
             destination_folder: root.join("out").to_string_lossy().into_owned(),
             plugins: plugins.to_vec(),
             noise_words: vec![],
+            tag_rules: vec![],
         };
         let mut plan = calculate_plan_impl(CalculatePlanRequest {
             source_folder: root.join("library"),
@@ -1060,6 +1196,7 @@ mod tests {
                 })
                 .to_vec(),
             noise_words: vec!["video".to_owned()],
+            tag_rules: vec![],
         };
         let plan = calculate_plan_impl(CalculatePlanRequest {
             source_folder: root.join("library"),

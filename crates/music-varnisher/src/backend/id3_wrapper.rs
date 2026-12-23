@@ -12,6 +12,7 @@ use crate::backend::{
     cover::{Cover, CoverInfo, describe_cover},
     loudness::{ReplayGain, parse_gain},
     lyrics::{Lyrics, LyricsState},
+    tag_rules::{FrameKey, id3v1_text, rule_frames},
 };
 
 pub type ErrorType = Box<dyn std::error::Error>;
@@ -138,6 +139,8 @@ pub struct TrackTags {
     pub album_gain: Option<i32>,
     /// ReplayGain of the track on its own, in hundredths of a dB
     pub track_gain: Option<i32>,
+    /// The frames that rules of the user can remove, with their text
+    pub frames: Vec<(FrameKey, String)>,
 }
 
 /// Reads the file only once. No tag at all is fine, an error means that it is broken.
@@ -156,7 +159,38 @@ pub fn read_track_tags(file: &Path) -> Result<TrackTags, ErrorType> {
         lyrics: find_lyrics_state(&tag),
         album_gain: find_gain(&tag, ALBUM_GAIN),
         track_gain: find_gain(&tag, TRACK_GAIN),
+        frames: rule_frames(&tag)
+            .into_iter()
+            .chain(read_id3v1(file).map(|text| (FrameKey::Id3v1, text)))
+            .collect(),
     })
+}
+
+/// The text of the old tag at the end of the file, if there is one.
+fn read_id3v1(file: &Path) -> Option<String> {
+    id3::v1::Tag::read_from_path(file)
+        .ok()
+        .map(|tag| id3v1_text(&tag))
+}
+
+/// Removes exactly these frames, and keeps the others with the same id.
+fn remove_frames(tag: &mut Tag, keys: &[FrameKey]) {
+    let is_removed =
+        |frame: &id3::Frame| FrameKey::of(frame).is_some_and(|(key, _)| keys.contains(&key));
+    let mut ids: Vec<String> = tag
+        .frames()
+        .filter(|f| is_removed(f))
+        .map(|f| f.id().to_owned())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    for id in ids {
+        for frame in tag.remove(&id) {
+            if !is_removed(&frame) {
+                tag.add_frame(frame);
+            }
+        }
+    }
 }
 
 /// New values for the tags of a file. `None` keeps the current one.
@@ -172,6 +206,8 @@ pub struct TagChanges {
     pub lyrics: Option<Lyrics>,
     pub album_gain: Option<ReplayGain>,
     pub track_gain: Option<ReplayGain>,
+    /// Frames that go, before the new values are written
+    pub remove: Vec<FrameKey>,
 }
 
 impl TagChanges {
@@ -182,7 +218,12 @@ impl TagChanges {
 
 /// Writes the file only once, so a failure can't leave it with half of the changes.
 pub fn write_tag_changes(file: &Path, changes: &TagChanges) -> Result<(), ErrorType> {
+    // At the end of the file, so the new tag at its start isn't affected
+    if changes.remove.contains(&FrameKey::Id3v1) {
+        id3::v1::Tag::remove_from_path(file)?;
+    }
     let mut tag = read_tag_or_new(file);
+    remove_frames(&mut tag, &changes.remove);
     if let Some(artist) = &changes.artist {
         tag.set_artist(artist);
     }
@@ -303,6 +344,124 @@ pub fn set_title_to(file: &Path, title: &str) -> Result<String, ErrorType> {
 mod tests {
     use super::*;
     use crate::backend::cover::{test_image, to_cover};
+
+    /// An ID3v1 tag as yt-dlp leaves it, with a cut-off link as comment.
+    pub(crate) fn id3v1_bytes(title: &str, comment: &str) -> Vec<u8> {
+        let field = |text: &str, len: usize| {
+            let mut bytes = text.as_bytes().to_vec();
+            bytes.resize(len, 0);
+            bytes
+        };
+        let mut tag = b"TAG".to_vec();
+        for (text, len) in [(title, 30), ("Artist", 30), ("Album", 30), ("2020", 4)] {
+            tag.extend(field(text, len));
+        }
+        tag.extend(field(comment, 30));
+        tag.push(255);
+        tag
+    }
+
+    #[test]
+    fn unwanted_frames_go_and_the_rest_stays() {
+        use crate::backend::tag_rules::{TagRule, TagRules};
+        use id3::frame::{Comment, ExtendedLink};
+        let name = format!("varnisher-unwanted-{}.mp3", std::process::id());
+        let file = std::env::temp_dir().join(name);
+        let audio = b"\xff\xfbAUDIO";
+        let mut bytes = audio.to_vec();
+        bytes.extend(id3v1_bytes("Song", "https://www.youtube.com/watc"));
+        std::fs::write(&file, &bytes).unwrap();
+
+        let mut tag = Tag::new();
+        tag.set_title("Song");
+        tag.set_genre("Music");
+        tag.add_frame(Comment {
+            lang: "eng".to_owned(),
+            description: String::new(),
+            text: "https://www.youtube.com/watch?v=1".to_owned(),
+        });
+        for (description, value) in [
+            ("purl", "https://www.youtube.com/watch?v=1"),
+            ("description", "Subscribe! https://bit.ly/x"),
+            ("MusicBrainz Album Id", "123"),
+            ("REPLAYGAIN_ALBUM_GAIN", "-6.52 dB"),
+        ] {
+            tag.add_frame(ExtendedText {
+                description: description.to_owned(),
+                value: value.to_owned(),
+            });
+        }
+        for url in ["https://youtube.com/x", "https://band.example/"] {
+            tag.add_frame(id3::Frame::link("WOAR", url));
+        }
+        tag.add_frame(ExtendedLink {
+            description: "Site".to_owned(),
+            link: "https://musicbrainz.org/x".to_owned(),
+        });
+        tag.write_to_path(&file, Version::Id3v24).unwrap();
+
+        let rule = |frame: &str, pattern: &str| TagRule {
+            frame: frame.to_owned(),
+            pattern: pattern.to_owned(),
+        };
+        let rules = TagRules::compile(&[
+            rule("COMM", "youtube"),
+            rule("TXXX:purl", ""),
+            rule("TXXX:description", ""),
+            rule("TCON", "^Music$"),
+            rule("WOAR", "youtube"),
+            rule("WXXX:site", r"https?://(?!musicbrainz\.org)"),
+            rule("ID3v1", "youtube"),
+        ])
+        .unwrap();
+        let tags = read_track_tags(&file).unwrap();
+        let unwanted = rules.unwanted(&tags.frames);
+        let labels: Vec<String> = unwanted.iter().map(|u| u.key.label()).collect();
+        assert_eq!(
+            labels,
+            [
+                "TCON",
+                "COMM",
+                "TXXX:purl",
+                "TXXX:description",
+                "WOAR",
+                "ID3v1"
+            ]
+        );
+
+        let changes = TagChanges {
+            title: Some("New".to_owned()),
+            remove: unwanted.into_iter().map(|u| u.key).collect(),
+            ..Default::default()
+        };
+        write_tag_changes(&file, &changes).unwrap();
+        let tags = read_track_tags(&file).unwrap();
+        assert!(rules.unwanted(&tags.frames).is_empty());
+        let mut left: Vec<String> = tags.frames.iter().map(|(k, _)| k.label()).collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "TIT2",
+                "TXXX:MusicBrainz Album Id",
+                "TXXX:REPLAYGAIN_ALBUM_GAIN",
+                "WOAR",
+                "WXXX:Site"
+            ]
+        );
+        assert_eq!(tags.title.as_deref(), Some("New"));
+        let tag = Tag::read_from_path(&file).unwrap();
+        assert_eq!(
+            tag.get("WOAR").unwrap().content().link(),
+            Some("https://band.example/")
+        );
+        let bytes = std::fs::read(&file).unwrap();
+        assert!(
+            bytes.ends_with(audio),
+            "the ID3v1 tag is gone, the audio stays"
+        );
+        std::fs::remove_file(&file).unwrap();
+    }
 
     #[test]
     fn album_gain_replaces_the_old_one_only() {

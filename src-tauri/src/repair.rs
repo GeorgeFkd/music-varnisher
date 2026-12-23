@@ -45,15 +45,9 @@ pub async fn check_library_folder(req: CheckFolderRequest) -> Result<FolderRepor
             return Err(format!("Invalid folder name: {:?}", req.folder));
         }
         let dir = expand_tilde(&req.library_folder).join(&req.folder);
-        check_folder(
-            &dir,
-            &req.decisions,
-            &req.noise_words,
-            req.uniform_names,
-            req.track_volume,
-        )
-        .map(|repair| repair.report)
-        .map_err(|e| format!("Cannot read {dir:?}: {e}"))
+        check_folder(&dir, &req.decisions, &req.check_options()?)
+            .map(|repair| repair.report)
+            .map_err(|e| format!("Cannot read {dir:?}: {e}"))
     })
     .await
     .map_err(|e| format!("Checking the folder failed: {e}"))?
@@ -166,14 +160,8 @@ pub fn check_library_impl(
         });
         let dir = library.join(&name);
         let decisions = req.decisions.get(&name).cloned().unwrap_or_default();
-        let repair = check_folder(
-            &dir,
-            &decisions,
-            &req.noise_words,
-            req.uniform_names,
-            req.track_volume,
-        )
-        .map_err(|e| format!("Cannot read {dir:?}: {e}"))?;
+        let repair = check_folder(&dir, &decisions, &req.check_options()?)
+            .map_err(|e| format!("Cannot read {dir:?}: {e}"))?;
         if repair.report.track_count > 0 {
             folders.push(CheckedFolder {
                 name,
@@ -220,14 +208,8 @@ fn plan_repair(
         if !contents.dirs.iter().any(|d| d == Path::new(folder)) {
             return Err(format!("{folder:?} is gone, check the library again."));
         }
-        let repair = check_folder(
-            &library.join(folder),
-            decisions,
-            &req.noise_words,
-            req.uniform_names,
-            req.track_volume,
-        )
-        .map_err(|e| format!("Cannot read {folder:?}, check the library again: {e}"))?;
+        let repair = check_folder(&library.join(folder), decisions, &req.check_options()?)
+            .map_err(|e| format!("Cannot read {folder:?}, check the library again: {e}"))?;
         let fixes = &repair.report.fixes;
         if fixes.iter().any(|f| f.enabled) {
             repaired_folders += 1;
@@ -657,6 +639,7 @@ mod tests {
             noise_words: default_noise_words(),
             uniform_names: false,
             track_volume: false,
+            tag_rules: Vec::new(),
             decisions: HashMap::new(),
         };
         check_library_impl(req, |_| {}).unwrap()
@@ -669,6 +652,7 @@ mod tests {
             noise_words: default_noise_words(),
             uniform_names: false,
             track_volume: false,
+            tag_rules: Vec::new(),
             decisions: folders
                 .iter()
                 .map(|f| (f.to_string(), RepairDecisions::default()))
@@ -740,6 +724,7 @@ mod tests {
                 noise_words: req.noise_words.clone(),
                 uniform_names: true,
                 track_volume: false,
+                tag_rules: Vec::new(),
                 decisions: req.decisions.clone(),
             },
             |_| {},
@@ -810,7 +795,7 @@ mod tests {
         assert_eq!((result.error, result.changed_files), (None, 2));
         assert_eq!(gains(&folder), [Some(-652); 2]);
         // The files have changed, but they don't need a measurement any more
-        let again = check_folder(&folder, &req.decisions["Broken"], &[], false, false).unwrap();
+        let again = check_folder(&folder, &req.decisions["Broken"], &Default::default()).unwrap();
         assert!(!again.report.needs_volume && again.report.volume_problem.is_none());
         assert!(again.report.fixes.iter().all(|f| f.kind != FixKind::Volume));
     }
@@ -850,9 +835,7 @@ mod tests {
         let again = check_folder(
             &library.join("Fine"),
             &req.decisions["Fine"],
-            &[],
-            false,
-            false,
+            &Default::default(),
         );
         let report = again.unwrap().report;
         assert!(report.fixes.is_empty() && report.lyrics_queries.is_empty());
@@ -1086,6 +1069,7 @@ mod tests {
             noise_words: req.noise_words.clone(),
             uniform_names: req.uniform_names,
             track_volume: req.track_volume,
+            tag_rules: req.tag_rules.clone(),
             decisions: req.decisions.clone(),
             official_videos_file: req.official_videos_file.clone(),
         };

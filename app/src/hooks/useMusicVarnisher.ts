@@ -23,6 +23,7 @@ import type {
   Plan,
   PlannedSubfolder,
   PlannedTrack,
+  TagRule,
 } from "../types/musicVarnisher.ts";
 
 const INITIAL_GLOBAL: GlobalSettings = {
@@ -40,6 +41,7 @@ const INITIAL_GLOBAL: GlobalSettings = {
   ],
   // The defaults come from the backend, together with the saved settings
   noiseWords: [],
+  tagRules: [],
 };
 
 /** Saved settings win, but plugins added since they were saved get their defaults. */
@@ -360,6 +362,10 @@ export function useMusicVarnisher() {
 
   function setNoiseWords(noiseWords: string[]) {
     setGlobal((prev) => ({ ...prev, noiseWords }));
+  }
+
+  function setTagRules(tagRules: TagRule[]) {
+    setGlobal((prev) => ({ ...prev, tagRules }));
   }
 
   function toggleGlobalPlugin(pluginName: string) {
@@ -775,6 +781,7 @@ export function useMusicVarnisher() {
     pickDestinationFolder,
     toggleGlobalPlugin,
     setNoiseWords,
+    setTagRules,
     setSubfolderOverrideField,
     setSubfolderDestinationOverride,
     setSubfolderCover,

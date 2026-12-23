@@ -23,6 +23,7 @@ use crate::{
         id3_wrapper::{TagChanges, TrackNumber, read_track_tags},
         loudness::{MeasuredGain, ReplayGain, format_gain},
         lyrics::{LyricsRef, LyricsState},
+        tag_rules::{FrameKey, TagRules, UnwantedTag},
     },
     is_audio_and_supported,
     paths::sanitize_component,
@@ -47,6 +48,8 @@ pub enum FixKind {
     Numbers,
     Lyrics,
     Volume,
+    /// Tags that rules of the user remove
+    Tags,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +180,8 @@ struct Track {
     lyrics: LyricsState,
     album_gain: Option<i32>,
     track_gain: Option<i32>,
+    /// The ones that rules can remove
+    frames: Vec<(FrameKey, String)>,
 }
 
 const MISSING: &str = "–";
@@ -219,6 +224,7 @@ fn load_tracks(dir: &Path) -> io::Result<(Vec<Track>, Vec<String>)> {
             lyrics: tags.lyrics,
             album_gain: tags.album_gain,
             track_gain: tags.track_gain,
+            frames: tags.frames,
         });
     }
     split_number_prefixes(&mut tracks);
@@ -261,15 +267,31 @@ fn guess_kind(tracks: &[Track]) -> FolderKind {
     }
 }
 
-/// Checks a folder and applies the decisions to the result. With `uniform_names` all files
-/// get the "T001-" form that importing uses, even if their current names sort correctly.
+/// The settings that a check of a folder depends on.
+#[derive(Debug, Clone, Default)]
+pub struct CheckOptions {
+    pub noise_words: Vec<String>,
+    /// All files get the "T001-" form that importing uses, even if their current names sort
+    /// correctly
+    pub uniform_names: bool,
+    /// Also the volume of each song on its own
+    pub track_gain: bool,
+    pub tag_rules: TagRules,
+}
+
+/// Checks a folder and applies the decisions to the result.
 pub fn check_folder(
     dir: &Path,
     decisions: &RepairDecisions,
-    noise: &[String],
-    uniform_names: bool,
-    track_gain: bool,
+    options: &CheckOptions,
 ) -> io::Result<FolderRepair> {
+    let CheckOptions {
+        noise_words: noise,
+        uniform_names,
+        track_gain,
+        tag_rules,
+    } = options;
+    let (uniform_names, track_gain) = (*uniform_names, *track_gain);
     let (tracks, unreadable) = load_tracks(dir)?;
     let kind = decisions.kind.unwrap_or_else(|| guess_kind(&tracks));
     let is_enabled = |fix: FixKind| !decisions.skipped.contains(&fix);
@@ -440,6 +462,12 @@ pub fn check_folder(
         .collect();
     fixes.extend(lyrics_fix(&tracks, &new_lyrics));
 
+    let unwanted: Vec<Vec<UnwantedTag>> = tracks
+        .iter()
+        .map(|t| tag_rules.unwanted(&t.frames))
+        .collect();
+    fixes.extend(tags_fix(&tracks, &unwanted));
+
     let needs_volume = needs_volume(
         tracks.iter().map(|t| (t.album_gain, t.track_gain)),
         track_gain,
@@ -501,6 +529,7 @@ pub fn check_folder(
                 lyrics: None,
                 album_gain: None,
                 track_gain: None,
+                remove: Vec::new(),
             },
             tags: TagChanges {
                 artist: different(&new_artist, &track.artist),
@@ -511,6 +540,10 @@ pub fn check_folder(
                 lyrics: None,
                 album_gain: new_gains[i].album.filter(|_| is_enabled(FixKind::Volume)),
                 track_gain: new_gains[i].track.filter(|_| is_enabled(FixKind::Volume)),
+                remove: match is_enabled(FixKind::Tags) {
+                    true => unwanted[i].iter().map(|u| u.key.clone()).collect(),
+                    false => Vec::new(),
+                },
             },
             gets_cover: new_cover.as_ref().is_some_and(|c| gets_cover(track, c)),
             lyrics: new_lyrics[i]
@@ -575,6 +608,34 @@ fn lyrics_fix(tracks: &[Track], new_lyrics: &[Option<&LyricsRef>]) -> Option<Fix
     }
     let problem = format!("Found online for {} track(s).", changes.len());
     let mut fix = new_fix(FixKind::Lyrics, problem);
+    fix.changes = changes;
+    Some(fix)
+}
+
+fn tags_fix(tracks: &[Track], unwanted: &[Vec<UnwantedTag>]) -> Option<Fix> {
+    let changes: Vec<Change> = tracks
+        .iter()
+        .zip(unwanted)
+        .filter(|(_, unwanted)| !unwanted.is_empty())
+        .map(|(track, unwanted)| {
+            let tags: Vec<String> = unwanted
+                .iter()
+                .map(|u| format!("{} “{}”", u.key.label(), u.value))
+                .collect();
+            Change {
+                before: format!("{}: {}", track.file_name, tags.join(", ")),
+                after: format!("{}: removed", track.file_name),
+            }
+        })
+        .collect();
+    if changes.is_empty() {
+        return None;
+    }
+    let problem = format!(
+        "{} song(s) have tags that your rules remove.",
+        changes.len()
+    );
+    let mut fix = new_fix(FixKind::Tags, problem);
     fix.changes = changes;
     Some(fix)
 }
@@ -983,14 +1044,23 @@ mod tests {
         TempDir(root)
     }
 
+    fn options() -> CheckOptions {
+        CheckOptions {
+            noise_words: default_noise_words(),
+            ..Default::default()
+        }
+    }
+
     fn check(dir: &TempDir, decisions: &RepairDecisions) -> FolderRepair {
-        let noise = default_noise_words();
-        check_folder(&dir.0.join("Folder"), decisions, &noise, false, false).unwrap()
+        check_folder(&dir.0.join("Folder"), decisions, &options()).unwrap()
     }
 
     fn check_uniform(dir: &TempDir, decisions: &RepairDecisions) -> FolderRepair {
-        let noise = default_noise_words();
-        check_folder(&dir.0.join("Folder"), decisions, &noise, true, false).unwrap()
+        let options = CheckOptions {
+            uniform_names: true,
+            ..options()
+        };
+        check_folder(&dir.0.join("Folder"), decisions, &options).unwrap()
     }
 
     fn kinds(repair: &FolderRepair) -> Vec<FixKind> {
@@ -1125,9 +1195,12 @@ mod tests {
             files: files.map(|f| MeasuredFile::read(&path, f).unwrap()).into(),
             tracks: vec![Some(gain(-500)), Some(gain(-700))],
         };
-        let noise = default_noise_words();
         let check = |decisions: &RepairDecisions, track_gain| {
-            check_folder(&path, decisions, &noise, false, track_gain).unwrap()
+            let options = CheckOptions {
+                track_gain,
+                ..options()
+            };
+            check_folder(&path, decisions, &options).unwrap()
         };
 
         let none = RepairDecisions::default();
@@ -1219,6 +1292,75 @@ mod tests {
         let fix = &repair.report.fixes[0];
         assert!(fix.enabled && fix.changes.len() == 2);
         assert!(repair.tracks.iter().all(|t| t.gets_cover));
+    }
+
+    #[test]
+    fn tags_that_rules_match_are_removed() {
+        use crate::backend::tag_rules::TagRule;
+        use id3::{TagLike, Version, frame::Comment};
+        let dir = folder(
+            "repair-unwanted",
+            &[
+                ("01. One.mp3", "A", "B", "One", 1),
+                ("02. Two.mp3", "A", "B", "Two", 2),
+            ],
+        );
+        let path = dir.0.join("Folder");
+        let one = path.join("01. One.mp3");
+        let mut tag = id3::Tag::read_from_path(&one).unwrap();
+        tag.add_frame(Comment {
+            lang: "eng".to_owned(),
+            description: String::new(),
+            text: "https://www.youtube.com/watch?v=1".to_owned(),
+        });
+        tag.write_to_path(&one, Version::Id3v24).unwrap();
+
+        let rules = [TagRule {
+            frame: "COMM".to_owned(),
+            pattern: "youtube".to_owned(),
+        }];
+        let with_rules = CheckOptions {
+            tag_rules: TagRules::compile(&rules).unwrap(),
+            ..options()
+        };
+        let check =
+            |decisions: &RepairDecisions| check_folder(&path, decisions, &with_rules).unwrap();
+
+        // Without rules nothing is unwanted
+        assert!(
+            !kinds(&check_folder(&path, &RepairDecisions::default(), &options()).unwrap())
+                .contains(&FixKind::Tags)
+        );
+
+        let repair = check(&RepairDecisions::default());
+        let fix = repair
+            .report
+            .fixes
+            .iter()
+            .find(|f| f.kind == FixKind::Tags)
+            .unwrap();
+        assert_eq!(fix.problem, "1 song(s) have tags that your rules remove.");
+        assert_eq!(
+            fix.changes[0].before,
+            "01. One.mp3: COMM “https://www.youtube.com/watch?v=1”"
+        );
+        assert_eq!(fix.changes[0].after, "01. One.mp3: removed");
+        let removed: Vec<usize> = repair.tracks.iter().map(|t| t.tags.remove.len()).collect();
+        assert_eq!(removed, [1, 0]);
+
+        let skipped = RepairDecisions {
+            skipped: vec![FixKind::Tags],
+            ..Default::default()
+        };
+        assert!(
+            check(&skipped)
+                .tracks
+                .iter()
+                .all(|t| t.tags.remove.is_empty())
+        );
+
+        write_tag_changes(&one, &repair.tracks[0].tags).unwrap();
+        assert!(!kinds(&check(&RepairDecisions::default())).contains(&FixKind::Tags));
     }
 
     #[test]

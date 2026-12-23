@@ -29,6 +29,14 @@ export interface GlobalSettings {
   destinationFolder: string;
   plugins: PluginConfig[];
   noiseWords: string[];
+  /** Tags the user doesn't want */
+  tagRules: TagRule[];
+}
+
+/** A tag, as in COMM, TXXX:purl or ID3v1, and a regular expression for its text */
+export interface TagRule {
+  frame: string;
+  pattern: string;
 }
 
 export interface AppConfig {
@@ -66,7 +74,8 @@ export type FixKind =
   | "fileNames"
   | "numbers"
   | "lyrics"
-  | "volume";
+  | "volume"
+  | "tags";
 export type NumberSource = "tags" | "fileNames" | "alphabetical";
 
 export type CoverSource =
@@ -263,6 +272,8 @@ export interface PlannedSubfolder {
   /** The songs don't all have the same album volume tags */
   needsVolume: boolean;
   measuredGain: MeasuredGain | null;
+  /** Tags that the rules remove, and how many songs have each */
+  unwantedTags: { tag: string; songs: number }[];
 }
 
 export interface Plan {

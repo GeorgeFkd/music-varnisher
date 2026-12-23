@@ -17,6 +17,7 @@ import type {
   LibraryCheck,
   RepairDecisions,
   RepairResult,
+  TagRule,
 } from "../types/musicVarnisher.ts";
 import { useAlbumLookups } from "./useAlbumLookups.ts";
 import {
@@ -78,6 +79,7 @@ interface CheckInfo {
   uniformNames: boolean;
   /** Also the volume tags of each song */
   trackVolume: boolean;
+  tagRules: TagRule[];
   copyName: string;
   totalBytes: number;
 }
@@ -236,6 +238,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
         mv.global.noiseWords,
         mv.repairUniformNames,
         trackVolume,
+        mv.global.tagRules,
         {}
       );
       updateFolders(() =>
@@ -258,6 +261,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
         noiseWords: mv.global.noiseWords,
         uniformNames: mv.repairUniformNames,
         trackVolume,
+        tagRules: mv.global.tagRules,
         copyName: found.copyName,
         totalBytes: found.totalBytes,
       });
@@ -302,6 +306,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
         check.noiseWords,
         uniformNames,
         check.trackVolume,
+        check.tagRules,
         Object.fromEntries(
           latestFolders.current.map((f) => [f.name, f.decisions])
         )
@@ -364,6 +369,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
         info.noiseWords,
         info.uniformNames,
         info.trackVolume,
+        info.tagRules,
         decisions
       );
       if (latestRequest.current[name] === request) {
@@ -491,6 +497,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
         check.noiseWords,
         check.uniformNames,
         check.trackVolume,
+        check.tagRules,
         decisionsToApply(),
         mv.officialVideosFile
       );
@@ -518,6 +525,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
           check.noiseWords,
           check.uniformNames,
           check.trackVolume,
+          check.tagRules,
           decisionsToApply(),
           mv.officialVideosFile
         )

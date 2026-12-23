@@ -1,9 +1,11 @@
 use music_varnisher::actions::cover_art::{CoverChoice, CoverOption, CoverReport};
+use music_varnisher::actions::library_repair::CheckOptions;
 use music_varnisher::actions::library_repair::{FolderReport, LyricsQuery, RepairDecisions};
 use music_varnisher::actions::name_shortener::default_noise_words;
 use music_varnisher::backend::cover::CoverRef;
 use music_varnisher::backend::loudness::MeasuredGain;
 use music_varnisher::backend::lyrics::{LyricsRef, LyricsState};
+use music_varnisher::backend::tag_rules::{TagRule, TagRules};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -25,6 +27,9 @@ pub struct GlobalSettings {
     /// Missing in config files saved by older versions
     #[serde(default = "default_noise_words")]
     pub noise_words: Vec<String>,
+    /// Tags the user doesn't want, removed from every track that is written
+    #[serde(default)]
+    pub tag_rules: Vec<TagRule>,
 }
 
 /// What is remembered between runs.
@@ -156,6 +161,17 @@ pub struct PlannedSubfolder {
     /// Of all songs together, set by the UI
     #[serde(default)]
     pub measured_gain: Option<MeasuredGain>,
+    /// Tags that the rules of the user remove, how many songs have each
+    #[serde(default)]
+    pub unwanted_tags: Vec<UnwantedCount>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnwantedCount {
+    /// As in `TXXX:purl`
+    pub tag: String,
+    pub songs: usize,
 }
 
 /// Calculated, UI-editable execution plan produced by `calculate_plan`
@@ -214,6 +230,9 @@ pub struct CheckLibraryRequest {
     /// Also write the volume tags of each track on its own
     #[serde(default)]
     pub track_volume: bool,
+    /// Tags that go, the rules of the user
+    #[serde(default)]
+    pub tag_rules: Vec<TagRule>,
     /// What was decided so far, by folder name. Empty for a new check.
     pub decisions: HashMap<String, RepairDecisions>,
 }
@@ -229,6 +248,9 @@ pub struct CheckFolderRequest {
     /// Also write the volume tags of each track on its own
     #[serde(default)]
     pub track_volume: bool,
+    /// Tags that go, the rules of the user
+    #[serde(default)]
+    pub tag_rules: Vec<TagRule>,
     pub decisions: RepairDecisions,
 }
 
@@ -261,6 +283,9 @@ pub struct RepairRequest {
     /// Also write the volume tags of each track on its own
     #[serde(default)]
     pub track_volume: bool,
+    /// Tags that go, the rules of the user
+    #[serde(default)]
+    pub tag_rules: Vec<TagRule>,
     /// By folder name. Folders that are not in here stay as they are.
     pub decisions: HashMap<String, RepairDecisions>,
     /// Where tracks are remembered that were official videos
@@ -361,3 +386,35 @@ pub struct LyricsLookup {
     pub message: String,
     pub service_failed: bool,
 }
+
+/// The settings of a check, from the parts of a request.
+fn check_options(
+    noise_words: &[String],
+    uniform_names: bool,
+    track_volume: bool,
+    tag_rules: &[TagRule],
+) -> Result<CheckOptions, String> {
+    Ok(CheckOptions {
+        noise_words: noise_words.to_vec(),
+        uniform_names,
+        track_gain: track_volume,
+        tag_rules: TagRules::compile(tag_rules)?,
+    })
+}
+
+macro_rules! impl_check_options {
+    ($($request:ty),*) => {$(
+        impl $request {
+            pub fn check_options(&self) -> Result<CheckOptions, String> {
+                check_options(
+                    &self.noise_words,
+                    self.uniform_names,
+                    self.track_volume,
+                    &self.tag_rules,
+                )
+            }
+        }
+    )*};
+}
+
+impl_check_options!(CheckLibraryRequest, CheckFolderRequest, RepairRequest);

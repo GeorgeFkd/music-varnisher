@@ -356,6 +356,16 @@ export function SubfoldersSection({
                       )
                     )}
 
+                    {sub && sub.unwantedTags.length > 0 && (
+                      <p className={styles.info}>
+                        Unwanted tags are removed:{" "}
+                        {sub.unwantedTags
+                          .map(({ tag, songs }) => `${tag} (${songs} song(s))`)
+                          .join(", ")}
+                        .
+                      </p>
+                    )}
+
                     {inReviewGroup && (
                       <div className={styles.reviewActions}>
                         <button
