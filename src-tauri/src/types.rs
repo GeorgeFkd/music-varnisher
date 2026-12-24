@@ -7,6 +7,7 @@ use music_varnisher::backend::loudness::MeasuredGain;
 use music_varnisher::backend::lyrics::{LyricsRef, LyricsState};
 use music_varnisher::backend::tag_rules::{TagRule, TagRules};
 use music_varnisher::message::Message;
+use music_varnisher::paths::expand_tilde;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -54,6 +55,9 @@ pub struct AppConfig {
     /// Use the "T001-" form for all file names of the repaired copy
     #[serde(default)]
     pub repair_uniform_names: bool,
+    /// Move the albums to "Artist/Album" folders when repairing
+    #[serde(default)]
+    pub repair_artist_album_folders: bool,
     /// Change the library itself instead of a copy
     #[serde(default)]
     pub repair_in_place: bool,
@@ -241,6 +245,9 @@ pub struct CheckLibraryRequest {
     pub noise_words: Vec<String>,
     /// Use the "T001-" form for all file names
     pub uniform_names: bool,
+    /// Move albums to "Artist/Album" folders
+    #[serde(default)]
+    pub artist_album_folders: bool,
     /// Also write the volume tags of each track on its own
     #[serde(default)]
     pub track_volume: bool,
@@ -259,6 +266,9 @@ pub struct CheckFolderRequest {
     pub noise_words: Vec<String>,
     /// Use the "T001-" form for all file names
     pub uniform_names: bool,
+    /// Move albums to "Artist/Album" folders
+    #[serde(default)]
+    pub artist_album_folders: bool,
     /// Also write the volume tags of each track on its own
     #[serde(default)]
     pub track_volume: bool,
@@ -294,6 +304,9 @@ pub struct RepairRequest {
     pub noise_words: Vec<String>,
     /// Use the "T001-" form for all file names
     pub uniform_names: bool,
+    /// Move albums to "Artist/Album" folders
+    #[serde(default)]
+    pub artist_album_folders: bool,
     /// Also write the volume tags of each track on its own
     #[serde(default)]
     pub track_volume: bool,
@@ -427,12 +440,14 @@ pub struct LyricsLookup {
 fn check_options(
     noise_words: &[String],
     uniform_names: bool,
+    artist_album_in: Option<PathBuf>,
     track_volume: bool,
     tag_rules: &[TagRule],
 ) -> Result<CheckOptions, Message> {
     Ok(CheckOptions {
         noise_words: noise_words.to_vec(),
         uniform_names,
+        artist_album_in,
         track_gain: track_volume,
         tag_rules: TagRules::compile(tag_rules)?,
     })
@@ -445,6 +460,8 @@ macro_rules! impl_check_options {
                 check_options(
                     &self.noise_words,
                     self.uniform_names,
+                    self.artist_album_folders
+                        .then(|| expand_tilde(self.library_folder.trim())),
                     self.track_volume,
                     &self.tag_rules,
                 )

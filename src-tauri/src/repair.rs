@@ -13,11 +13,11 @@ use music_varnisher::backend::id3_wrapper::{TagChanges, write_tag_changes};
 use music_varnisher::backend::lyrics::load_lyrics;
 use music_varnisher::backend::video_list::{OfficialVideo, update_video_list};
 use music_varnisher::message::{Message, raw};
-use music_varnisher::msg;
 use music_varnisher::paths::{
-    check_destination_outside_library, expand_tilde, is_plain_name, resolve_path,
+    check_destination_outside_library, expand_tilde, is_folder_path, is_plain_name, resolve_path,
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
+use music_varnisher::{is_audio_and_supported, msg};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -43,10 +43,10 @@ pub async fn check_library(
 #[tauri::command]
 pub async fn check_library_folder(req: CheckFolderRequest) -> Result<FolderReport, Message> {
     tauri::async_runtime::spawn_blocking(move || {
-        if !is_plain_name(&req.folder) {
+        if !is_folder_path(&req.folder) {
             return Err(msg!("backend.error.invalidFolder", path = req.folder));
         }
-        let dir = expand_tilde(&req.library_folder).join(&req.folder);
+        let dir = expand_tilde(req.library_folder.trim()).join(&req.folder);
         check_folder(&dir, &req.decisions, &req.check_options()?)
             .map(|repair| repair.report)
             .map_err(|e| msg!("backend.error.cannotRead", path = &dir, reason = raw(e)))
@@ -88,6 +88,14 @@ struct CopyJob {
     /// Relative to the library or its copy
     target: PathBuf,
     tags: TagChanges,
+}
+
+impl CopyJob {
+    /// The new name in the old folder
+    fn renamed(&self) -> PathBuf {
+        self.source
+            .with_file_name(self.target.file_name().unwrap_or_default())
+    }
 }
 
 /// Everything inside the library, with paths relative to it.
@@ -141,21 +149,88 @@ fn copy_name(library: &Path) -> Result<String, Message> {
     Ok(format!("{} (repaired)", name.to_string_lossy()))
 }
 
+/// Folders with songs are checked directly in the library and in "Artist/Album".
+fn can_be_album(dir: &Path) -> bool {
+    (1..=2).contains(&dir.components().count())
+}
+
+/// The name in the UI, with "/" on every system.
+fn folder_name(dir: &Path) -> Option<String> {
+    let parts: Option<Vec<&str>> = dir.iter().map(|part| part.to_str()).collect();
+    Some(parts?.join("/"))
+}
+
+/// Where the folders of a library go, with all paths relative to it.
+struct Moves {
+    song_folders: BTreeSet<PathBuf>,
+    /// Only the folders that don't stay
+    targets: HashMap<PathBuf, PathBuf>,
+}
+
+impl Moves {
+    fn new(library: &Path, contents: &Contents) -> Self {
+        let song_folders = contents
+            .files
+            .iter()
+            .filter(|f| is_audio_and_supported(&library.join(f)))
+            .filter_map(|f| f.parent())
+            .filter(|d| can_be_album(d))
+            .map(Path::to_owned)
+            .collect();
+        Self {
+            song_folders,
+            targets: HashMap::new(),
+        }
+    }
+
+    /// Everything in a folder with songs moves along with it, except for other such folders.
+    fn target_of(&self, path: &Path) -> PathBuf {
+        let folder = path.ancestors().find(|a| self.song_folders.contains(*a));
+        match folder.and_then(|f| Some((f, self.targets.get(f)?))) {
+            Some((folder, target)) => match path.strip_prefix(folder) {
+                Ok(rest) if !rest.as_os_str().is_empty() => target.join(rest),
+                _ => target.clone(),
+            },
+            None => path.to_owned(),
+        }
+    }
+
+    /// Two albums in one folder would mix their songs. Some systems ignore the case.
+    fn check(&self) -> Result<(), Message> {
+        let mut taken: HashMap<String, &Path> = HashMap::new();
+        for folder in &self.song_folders {
+            let target = self.target_of(folder);
+            let key = target.to_string_lossy().to_lowercase();
+            if let Some(other) = taken.insert(key, folder)
+                && (self.targets.contains_key(folder) || self.targets.contains_key(other))
+            {
+                return Err(msg!(
+                    "backend.error.sameFolder",
+                    first = other,
+                    second = folder,
+                    target = &target
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 pub fn check_library_impl(
     req: CheckLibraryRequest,
     mut on_progress: impl FnMut(ExecuteProgress),
 ) -> Result<LibraryCheck, Message> {
     let (library, contents) = open_library(&req.library_folder)?;
 
-    let top_level: Vec<String> = contents
+    let names: Vec<String> = contents
         .dirs
         .iter()
-        .filter(|d| d.components().count() == 1)
-        .filter_map(|d| d.to_str().map(str::to_owned))
+        .filter(|d| can_be_album(d))
+        .filter_map(|d| folder_name(d))
         .collect();
-    let total = top_level.len();
+    let total = names.len();
     let mut folders = Vec::new();
-    for (current, name) in top_level.into_iter().enumerate() {
+    for (current, name) in names.into_iter().enumerate() {
         on_progress(ExecuteProgress {
             current,
             total,
@@ -188,6 +263,8 @@ pub fn check_library_impl(
 struct RepairPlan {
     /// Every file of the library, including the ones without changes
     jobs: Vec<CopyJob>,
+    /// Every folder that there is in the end, the outer ones first
+    dirs: BTreeSet<PathBuf>,
     /// Tracks that were official videos, with paths relative to the library or its copy
     videos: Vec<OfficialVideo>,
     repaired_folders: usize,
@@ -201,10 +278,11 @@ fn plan_repair(
     req: &RepairRequest,
 ) -> Result<RepairPlan, Message> {
     let mut repairs: HashMap<PathBuf, TrackRepair> = HashMap::new();
+    let mut moves = Moves::new(library, contents);
     let mut repaired_folders = 0;
     let mut unrepaired_folders = Vec::new();
     for (folder, decisions) in &req.decisions {
-        if !is_plain_name(folder) {
+        if !is_folder_path(folder) {
             return Err(msg!("backend.error.invalidFolder", path = folder));
         }
         // Not a link, which could lead to files outside of the library
@@ -237,6 +315,11 @@ fn plan_repair(
         if fixes.iter().any(is_open) || !repair.report.unreadable.is_empty() {
             unrepaired_folders.push(folder.clone());
         }
+        if let Some(target) = repair.target_folder {
+            moves
+                .targets
+                .insert(PathBuf::from(folder), PathBuf::from(target));
+        }
         for mut track in repair.tracks {
             if track.gets_cover {
                 track.tags.cover = cover.clone();
@@ -257,6 +340,7 @@ fn plan_repair(
         }
     }
     unrepaired_folders.sort();
+    moves.check()?;
 
     // Links are not copied, but in place they are in the way
     let mut seen_targets: HashSet<PathBuf> = contents
@@ -273,6 +357,11 @@ fn plan_repair(
             Some(repair) => file.with_file_name(&repair.target_name),
             None => file.clone(),
         };
+        // In place, files are renamed before their folder is moved
+        if target != *file && contents.skipped.contains(&target) {
+            return Err(msg!("backend.error.sameTarget", path = &target));
+        }
+        let target = moves.target_of(&target);
         if !seen_targets.insert(target.clone()) {
             return Err(msg!("backend.error.sameTarget", path = &target));
         }
@@ -289,8 +378,38 @@ fn plan_repair(
         });
     }
 
+    // Folders without files are kept as well
+    let with_files: HashSet<&Path> = contents.files.iter().flat_map(|f| f.ancestors()).collect();
+    let empty = contents
+        .dirs
+        .iter()
+        .filter(|d| !with_files.contains(d.as_path()))
+        .map(|d| moves.target_of(d));
+    let mut dirs: BTreeSet<PathBuf> = BTreeSet::new();
+    for path in jobs
+        .iter()
+        .map(|j| j.target.clone())
+        .chain(empty.map(|d| d.join("_")))
+    {
+        dirs.extend(path.ancestors().skip(1).map(Path::to_owned));
+    }
+    dirs.remove(Path::new(""));
+    // A link would even lead to somewhere else
+    let not_folders: HashSet<String> = (contents.skipped.iter())
+        .chain(&contents.files)
+        .chain(jobs.iter().map(|j| &j.target))
+        .map(|p| p.to_string_lossy().to_lowercase())
+        .collect();
+    if let Some(dir) = dirs
+        .iter()
+        .find(|d| not_folders.contains(&d.to_string_lossy().to_lowercase()))
+    {
+        return Err(msg!("backend.error.notAFolder", path = dir));
+    }
+
     Ok(RepairPlan {
         jobs,
+        dirs,
         videos,
         repaired_folders,
         unrepaired_folders,
@@ -343,6 +462,7 @@ pub fn create_repaired_copy_impl(
 
     let RepairPlan {
         jobs,
+        dirs,
         mut videos,
         repaired_folders,
         unrepaired_folders,
@@ -371,7 +491,7 @@ pub fn create_repaired_copy_impl(
             reason = raw(e)
         )
     })?;
-    let written = write_copy(&partial, &contents.dirs, &jobs, &mut on_progress).and_then(|()| {
+    let written = write_copy(&partial, &dirs, &jobs, &mut on_progress).and_then(|()| {
         fs::rename(&partial, &copy)
             .map_err(|e| msg!("backend.error.cannotCreate", path = &copy, reason = raw(e)))
     });
@@ -460,6 +580,10 @@ pub fn repair_in_place_impl(
         }
         result.changed_files += jobs.len();
     }
+    if let Err(e) = move_folders(&library, &contents, &plan.dirs, &by_folder) {
+        result.error = Some(msg!("backend.error.movingFailed", reason = e));
+        return Ok(result);
+    }
     on_progress(ExecuteProgress {
         current: total,
         total,
@@ -480,10 +604,45 @@ fn repair_folder_in_place(folder: &Path, jobs: &[CopyJob]) -> Result<(), Message
     }
     let renames = jobs
         .iter()
-        .filter(|j| j.source != j.target)
-        .map(|j| (j.source.clone(), j.target.clone()))
+        .map(|j| (j.source.clone(), j.renamed()))
+        .filter(|(from, to)| from != to)
         .collect();
     rename_all(folder, renames)
+}
+
+/// Moves files that already have their new names. All folders at once, as one may go where
+/// another one was.
+fn move_folders(
+    library: &Path,
+    contents: &Contents,
+    new_dirs: &BTreeSet<PathBuf>,
+    jobs: &BTreeMap<PathBuf, Vec<CopyJob>>,
+) -> Result<(), Message> {
+    let moves: Vec<(PathBuf, PathBuf)> = jobs
+        .values()
+        .flatten()
+        .map(|j| (j.renamed(), j.target.clone()))
+        .filter(|(from, to)| from != to)
+        .collect();
+    if moves.is_empty() {
+        return Ok(());
+    }
+    for dir in new_dirs {
+        let dir = library.join(dir);
+        fs::create_dir_all(&dir)
+            .map_err(|e| msg!("backend.error.cannotCreate", path = &dir, reason = raw(e)))?;
+    }
+    rename_all(library, moves)?;
+    // The inner ones first. It fails for folders that still contain something, which stay.
+    for dir in contents
+        .dirs
+        .iter()
+        .rev()
+        .filter(|d| !new_dirs.contains(*d))
+    {
+        let _ = fs::remove_dir(library.join(dir));
+    }
+    Ok(())
 }
 
 /// The tags are written to a copy that then replaces the file, so there is a complete file
@@ -555,13 +714,14 @@ fn rename_file(from: &Path, to: &Path) -> Result<(), Message> {
 
 fn write_copy(
     root: &Path,
-    dirs: &[PathBuf],
+    dirs: &BTreeSet<PathBuf>,
     jobs: &[CopyJob],
     on_progress: &mut impl FnMut(ExecuteProgress),
 ) -> Result<(), Message> {
     for dir in dirs {
         let dir = root.join(dir);
-        fs::create_dir(&dir)
+        // Some may only differ in case, which is the same folder on some systems
+        fs::create_dir_all(&dir)
             .map_err(|e| msg!("backend.error.cannotCreate", path = &dir, reason = raw(e)))?;
     }
     let total = jobs.len();
@@ -688,6 +848,7 @@ mod tests {
             library_folder: library.to_string_lossy().into_owned(),
             noise_words: default_noise_words(),
             uniform_names: false,
+            artist_album_folders: false,
             track_volume: false,
             tag_rules: Vec::new(),
             decisions: HashMap::new(),
@@ -701,6 +862,7 @@ mod tests {
             destination_folder: root.0.to_string_lossy().into_owned(),
             noise_words: default_noise_words(),
             uniform_names: false,
+            artist_album_folders: false,
             track_volume: false,
             tag_rules: Vec::new(),
             decisions: folders
@@ -773,6 +935,7 @@ mod tests {
                 library_folder: req.library_folder.clone(),
                 noise_words: req.noise_words.clone(),
                 uniform_names: true,
+                artist_album_folders: false,
                 track_volume: false,
                 tag_rules: Vec::new(),
                 decisions: req.decisions.clone(),
@@ -1118,6 +1281,7 @@ mod tests {
             destination_folder: req.destination_folder.clone(),
             noise_words: req.noise_words.clone(),
             uniform_names: req.uniform_names,
+            artist_album_folders: req.artist_album_folders,
             track_volume: req.track_volume,
             tag_rules: req.tag_rules.clone(),
             decisions: req.decisions.clone(),
@@ -1141,5 +1305,140 @@ mod tests {
         let checked = check(&library);
         let list = checked.folders.iter().find(|f| f.name == "Playlist");
         assert!(list.unwrap().report.fixes.is_empty());
+    }
+
+    fn paths(root: &Path) -> Vec<String> {
+        let files = snapshot(root).into_iter();
+        files.map(|(f, _, _)| folder_name(&f).unwrap()).collect()
+    }
+
+    fn sorted_request(root: &TempDir, folders: &[&str]) -> RepairRequest {
+        RepairRequest {
+            artist_album_folders: true,
+            ..request(root, folders)
+        }
+    }
+
+    /// Folders that trade places, loose songs next to an album, and a folder of images.
+    fn create_mixed_library(test: &str) -> TempDir {
+        let root = create_library(test);
+        let library = root.0.join("Library");
+        fs::remove_dir_all(library.join("Broken")).unwrap();
+        fs::create_dir_all(library.join("Fine/Scans/Empty")).unwrap();
+        fs::write(library.join("Fine/Scans/1.jpg"), b"scan").unwrap();
+        // This one is in the place of "Fine", and belongs to where nothing is yet
+        add_track(&library.join("Band/Album"), "01. One.mp3", "Cem", "One", 1);
+        add_track(&library.join("Band"), "01. Loose.mp3", "Dee", "Loose", 1);
+        root
+    }
+
+    const SORTED: [&str; 7] = [
+        "Band/Album/01. One.mp3",
+        "Band/Album/Scans/1.jpg",
+        "Band/Album/cover.jpg",
+        "Cem/Album/01. One.mp3",
+        "Conflict/01. P.mp3",
+        "Conflict/02. Q.mp3",
+        "Conflict/03. R.mp3",
+    ];
+
+    #[test]
+    fn albums_are_sorted_into_artist_folders() {
+        let root = create_mixed_library("sort-folders");
+        let library = root.0.join("Library");
+        let folders = ["Fine", "Band/Album", "Band", "Conflict"];
+        let mut expected = SORTED.map(str::to_owned).to_vec();
+        expected.push("Dee/Album/01. Loose.mp3".to_owned());
+
+        let before = snapshot(&library);
+        create_repaired_copy_impl(sorted_request(&root, &folders), |_| {}).unwrap();
+        assert_eq!(snapshot(&library), before, "the library was modified");
+        let copy = root.0.join("Library (repaired)");
+        assert_eq!(paths(&copy), expected);
+        assert!(!copy.join("Fine").exists());
+        assert!(copy.join("Band/Album/Scans/Empty").is_dir());
+
+        let result = repair_in_place_impl(sorted_request(&root, &folders), |_| {}).unwrap();
+        assert_eq!(result.error, None);
+        assert_eq!(snapshot(&library), snapshot(&copy));
+        assert!(!library.join("Fine").exists());
+        assert!(library.join("Band/Album/Scans/Empty").is_dir());
+        let artist = |file: &str| read_track_tags(&library.join(file)).unwrap().artist;
+        assert_eq!(artist("Band/Album/01. One.mp3").as_deref(), Some("Band"));
+        assert_eq!(artist("Cem/Album/01. One.mp3").as_deref(), Some("Cem"));
+
+        // The sorted library can be checked again, and is fine except for the open choice
+        let req = CheckLibraryRequest {
+            library_folder: library.to_string_lossy().into_owned(),
+            noise_words: default_noise_words(),
+            uniform_names: false,
+            artist_album_folders: true,
+            track_volume: false,
+            tag_rules: Vec::new(),
+            decisions: HashMap::new(),
+        };
+        let checked = check_library_impl(req, |_| {}).unwrap();
+        let state = |f: &CheckedFolder| (f.name.clone(), f.report.fixes.is_empty());
+        let state: Vec<_> = checked.folders.iter().map(state).collect();
+        let expected = [
+            ("Band/Album", true),
+            ("Cem/Album", true),
+            ("Conflict", false),
+            ("Dee/Album", true),
+        ];
+        assert_eq!(state, expected.map(|(name, fine)| (name.to_owned(), fine)));
+    }
+
+    #[test]
+    fn folders_that_are_left_out_stay_where_they_are() {
+        let root = create_mixed_library("sort-some");
+        let library = root.0.join("Library");
+        let mut req = sorted_request(&root, &["Band", "Fine"]);
+        let fine = req.decisions.get_mut("Fine").unwrap();
+        fine.skipped.push(FixKind::Folder);
+        assert_eq!(repair_in_place_impl(req, |_| {}).unwrap().error, None);
+        let files = paths(&library);
+        for file in [
+            "Band/Album/01. One.mp3",
+            "Dee/Album/01. Loose.mp3",
+            "Fine/01. One.mp3",
+        ] {
+            assert!(files.contains(&file.to_owned()), "{file} in {files:?}");
+        }
+    }
+
+    #[test]
+    fn two_albums_never_end_up_in_one_folder() {
+        let root = create_mixed_library("sort-same");
+        let before = snapshot(&root.0);
+        // "Band/Album" is not moved away, so "Fine" can't take its place
+        for in_place in [true, false] {
+            let req = sorted_request(&root, &["Fine"]);
+            let error = match in_place {
+                true => repair_in_place_impl(req, |_| {}).unwrap_err(),
+                false => create_repaired_copy_impl(req, |_| {}).unwrap_err(),
+            };
+            assert!(error.to_string().contains("sameFolder"), "{error}");
+        }
+        assert_eq!(snapshot(&root.0), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folders_are_not_moved_through_links_or_files() {
+        let root = create_library("sort-links");
+        let library = root.0.join("Library");
+        let outside = root.0.join("Outside");
+        fs::create_dir(&outside).unwrap();
+        let in_the_way = library.join("Band");
+        std::os::unix::fs::symlink(&outside, &in_the_way).unwrap();
+        for step in ["link", "file"] {
+            let error = repair_in_place_impl(sorted_request(&root, &["Fine"]), |_| {}).unwrap_err();
+            assert!(error.to_string().contains("notAFolder"), "{step}: {error}");
+            assert!(library.join("Fine/01. One.mp3").exists());
+            fs::remove_file(&in_the_way).unwrap();
+            fs::write(&in_the_way, b"file").unwrap();
+        }
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
     }
 }

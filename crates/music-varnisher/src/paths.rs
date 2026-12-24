@@ -65,14 +65,39 @@ pub fn is_plain_name(name: &str) -> bool {
     Path::new(name).file_name() == Some(OsStr::new(name))
 }
 
-/// A tag value usable as one path component, never empty, `.` or `..`.
-pub fn safe_component(text: &str, fallback: &str) -> String {
-    let cleaned = sanitize_component(text);
-    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
-        fallback.to_owned()
-    } else {
-        cleaned
+/// A folder of a library, either directly in it or inside one of those, as in "Artist/Album".
+pub fn is_folder_path(path: &str) -> bool {
+    path.split('/').count() <= 2 && path.split('/').all(is_plain_name)
+}
+
+/// The folder of an album, as in "Artist/Album". `None` if one of the names is missing.
+pub fn artist_album_folder(artist: &str, album: &str) -> Option<String> {
+    Some(format!(
+        "{}/{}",
+        folder_component(artist)?,
+        folder_component(album)?
+    ))
+}
+
+/// A tag value usable as the name of a folder on every system.
+fn folder_component(text: &str) -> Option<String> {
+    const MAX_BYTES: usize = 200;
+    // Names of devices on Windows
+    const RESERVED: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
+    // Dots at the start hide a folder, and Windows drops them at the end
+    let is_edge = |c: char| c == '.' || c.is_whitespace();
+    let visible: String = text.chars().filter(|c| !c.is_control()).collect();
+    let mut name = sanitize_component(&visible)
+        .trim_matches(is_edge)
+        .to_owned();
+    while name.len() > MAX_BYTES {
+        name.pop();
     }
+    name.truncate(name.trim_end_matches(is_edge).len());
+    if RESERVED.iter().any(|r| r.eq_ignore_ascii_case(&name)) {
+        name.push('_');
+    }
+    (!name.is_empty()).then_some(name)
 }
 
 /// Err unless the destination is a different folder that is neither inside
@@ -108,4 +133,37 @@ pub fn write_atomically(path: &Path, content: impl AsRef<[u8]>) -> std::io::Resu
     let temp = path.with_extension("json.tmp");
     std::fs::write(&temp, content)?;
     std::fs::rename(&temp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn album_folders_are_usable_everywhere() {
+        let folder = |artist, album| artist_album_folder(artist, album);
+        assert_eq!(folder("AC/DC", "Live: 1").as_deref(), Some("AC_DC/Live_ 1"));
+        assert_eq!(
+            folder(" R.E.M. ", "...And Justice").as_deref(),
+            Some("R.E.M/And Justice")
+        );
+        assert_eq!(folder("Con", "A\nB").as_deref(), Some("Con_/AB"));
+        for (artist, album) in [("", "Album"), ("Band", " "), ("..", "Album"), ("Band", ".")] {
+            assert_eq!(folder(artist, album), None);
+        }
+        let long = folder("Band", &"ω".repeat(300)).unwrap();
+        assert_eq!(long, format!("Band/{}", "ω".repeat(100)));
+    }
+
+    #[test]
+    fn folder_paths_stay_inside_the_library() {
+        for path in ["Album", "Band/Album"] {
+            assert!(is_folder_path(path), "{path}");
+        }
+        for path in [
+            "", "/", "/etc", "..", "Band/..", "../Album", "a/b/c", "a//b", "a/",
+        ] {
+            assert!(!is_folder_path(path), "{path}");
+        }
+    }
 }

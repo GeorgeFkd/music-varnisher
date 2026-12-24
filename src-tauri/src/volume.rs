@@ -4,7 +4,7 @@
 use music_varnisher::backend::loudness::{MeasuredGain, measure_album};
 use music_varnisher::message::{Message, raw};
 use music_varnisher::msg;
-use music_varnisher::paths::{expand_tilde, get_only_audio_files, is_plain_name};
+use music_varnisher::paths::{expand_tilde, get_only_audio_files, is_folder_path};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -42,7 +42,7 @@ fn measure_volume_impl(
     stop: &AtomicBool,
 ) -> Result<Option<MeasuredGain>, Message> {
     let dir = expand_tilde(parent_folder).join(folder);
-    if !is_plain_name(folder) || !dir.is_dir() {
+    if !is_folder_path(folder) || !dir.is_dir() {
         return Err(msg!("backend.error.invalidFolder", path = &dir));
     }
     let names: Vec<String> = get_only_audio_files(&dir)

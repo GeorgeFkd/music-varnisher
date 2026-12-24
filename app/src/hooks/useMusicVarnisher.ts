@@ -34,6 +34,7 @@ const INITIAL_GLOBAL: GlobalSettings = {
     { name: "album_tagging", enabled: true, options: [] },
     { name: "album_lookup", enabled: false, options: [] },
     { name: "track_sorting", enabled: true, options: [] },
+    { name: "artist_album_folders", enabled: false, options: [] },
     { name: "volume_normalisation", enabled: false, options: [] },
     { name: "track_volume", enabled: true, options: [] },
     { name: "cover_art", enabled: true, options: ["cover.jpg", "unify_tracks"] },
@@ -220,6 +221,8 @@ export function useMusicVarnisher() {
 
   const [repairInPlace, setRepairInPlace] = useState<boolean>(false);
   const [repairUniformNames, setRepairUniformNames] = useState<boolean>(false);
+  const [repairArtistAlbumFolders, setRepairArtistAlbumFolders] =
+    useState<boolean>(false);
   const [albumCacheFile, setAlbumCacheFile] = useState<string>("");
   const [officialVideosFile, setOfficialVideosFile] = useState<string>("");
   // Empty for the one of the system
@@ -301,6 +304,7 @@ export function useMusicVarnisher() {
           setRepairLibraryFolder(config.repairLibraryFolder);
           setRepairDestinationFolder(config.repairDestinationFolder);
           setRepairUniformNames(config.repairUniformNames);
+          setRepairArtistAlbumFolders(config.repairArtistAlbumFolders);
           setRepairInPlace(config.repairInPlace);
           setLanguage(config.language);
         }
@@ -326,6 +330,7 @@ export function useMusicVarnisher() {
       repairLibraryFolder,
       repairDestinationFolder,
       repairUniformNames,
+      repairArtistAlbumFolders,
       repairInPlace,
       albumCacheFile,
       officialVideosFile,
@@ -338,6 +343,7 @@ export function useMusicVarnisher() {
     repairLibraryFolder,
     repairDestinationFolder,
     repairUniformNames,
+    repairArtistAlbumFolders,
     repairInPlace,
     albumCacheFile,
     officialVideosFile,
@@ -829,6 +835,8 @@ export function useMusicVarnisher() {
     setRepairDestinationFolder,
     repairUniformNames,
     setRepairUniformNames,
+    repairArtistAlbumFolders,
+    setRepairArtistAlbumFolders,
     repairInPlace,
     setRepairInPlace,
     defaultNoiseWords,

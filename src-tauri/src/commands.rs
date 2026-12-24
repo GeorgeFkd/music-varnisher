@@ -336,7 +336,7 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
                 let target_name = shortened.get(&source_file).unwrap_or(&source_file).clone();
                 let formatted_track_path = format!(
                     "{}/{}",
-                    target_folder(&folder_name).display(),
+                    target_folder(&req.global.plugins, &folder_name, &artist, &album),
                     finish_name(sort_enabled, track_number, &target_name)
                 );
                 PlannedTrack {
@@ -424,10 +424,14 @@ fn is_measurement_current(measured: &MeasuredGain, dir: &Path, entries: &[DirEnt
     measured.is_current(dir, &names)
 }
 
-/// Where the tracks of a folder go, inside the destination. Folders keep their names for now,
-/// the only place to change for something like `{Artist}/{Album}`.
-fn target_folder(folder_name: &str) -> PathBuf {
-    PathBuf::from(folder_name)
+/// Where the tracks of a folder go, inside the destination. Without an artist and an album,
+/// as for playlists, folders keep their names.
+fn target_folder(plugins: &[PluginConfig], name: &str, artist: &str, album: &str) -> String {
+    match plugin_enabled(plugins, "artist_album_folders") {
+        true => artist_album_folder(artist, album),
+        false => None,
+    }
+    .unwrap_or_else(|| name.to_owned())
 }
 
 pub fn calculate_plan_impl(req: CalculatePlanRequest) -> Result<Plan, Message> {
@@ -486,6 +490,7 @@ pub fn execute_plan_impl(
     // Pass 1: validate everything. Nothing is written until all of it passes.
     let mut jobs: Vec<CopyJob> = Vec::new();
     let mut seen_targets: HashSet<PathBuf> = HashSet::new();
+    let mut album_dirs: HashMap<String, &str> = HashMap::new();
     let mut videos: Vec<OfficialVideo> = Vec::new();
 
     for sub in req.plan.subfolders.values() {
@@ -514,7 +519,20 @@ pub fn execute_plan_impl(
             }
             None => None,
         };
-        let album_dir = destination.join(target_folder(&sub.name));
+        let folder = target_folder(&req.global.plugins, &sub.name, &sub.artist, &sub.album);
+        let album_dir = destination.join(folder);
+        // Two albums in one folder would mix their songs. Some systems ignore the case.
+        let key = album_dir.to_string_lossy().to_lowercase();
+        if sub.tracks.iter().any(|t| t.included)
+            && let Some(other) = album_dirs.insert(key, &sub.name)
+        {
+            return Err(msg!(
+                "backend.error.sameFolder",
+                first = other,
+                second = &sub.name,
+                target = &album_dir
+            ));
+        }
         // Not measured yet means no tags. A change since then means the plan is outdated.
         let source_dir = library.join(&sub.name);
         let measured = sub
@@ -1297,6 +1315,73 @@ mod tests {
         assert_eq!(tracks[0]["artist"], "Band");
         assert_eq!(tracks[0]["originalFileName"], "A (Official Video).mp3");
         assert!(Path::new(tracks[0]["file"].as_str().unwrap()).is_file());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn importing_can_sort_into_artist_folders() {
+        let root = std::env::temp_dir().join(format!("varnisher-sort-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let add = |folder: &str, artist: &str, album: Option<&str>| {
+            let dir = root.join("library").join(folder);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("A.mp3"), b"audio").unwrap();
+            let tags = TagChanges {
+                artist: Some(artist.to_owned()),
+                album: album.map(str::to_owned),
+                ..Default::default()
+            };
+            write_tag_changes(&dir.join("A.mp3"), &tags).unwrap();
+        };
+        add("One", "AC/DC", Some("Live"));
+        add("Mix", "Band", None);
+        let plugins = ["album_tagging", "track_sorting", "artist_album_folders"];
+        let global = GlobalSettings {
+            destination_folder: root.join("out").to_string_lossy().into_owned(),
+            plugins: plugins
+                .map(|name| PluginConfig {
+                    name: name.to_owned(),
+                    enabled: true,
+                    options: vec![],
+                })
+                .to_vec(),
+            noise_words: vec![],
+            tag_rules: vec![],
+            genre_min_votes: 1,
+        };
+        let import = || {
+            let plan = calculate_plan_impl(CalculatePlanRequest {
+                source_folder: root.join("library"),
+                global: global.clone(),
+                overrides: HashMap::new(),
+                existing_plan: None,
+            })
+            .unwrap();
+            let planned: Vec<PathBuf> = plan
+                .subfolders
+                .values()
+                .map(|s| root.join("out").join(&s.tracks[0].target_relative_path))
+                .collect();
+            let req = ExecutePlanRequest {
+                source_folder: plan.source_folder.clone(),
+                global: global.clone(),
+                overrides: HashMap::new(),
+                plan,
+                official_videos_file: String::new(),
+            };
+            execute_plan_impl(req, |_| {}).map(|_| planned)
+        };
+        for path in import().unwrap() {
+            assert!(path.is_file(), "{path:?}");
+        }
+        assert!(root.join("out/AC_DC/Live/T001-A.mp3").is_file());
+        assert!(root.join("out/Mix/T001-A.mp3").is_file());
+
+        // The same album twice, only the case differs
+        fs::remove_dir_all(root.join("out")).unwrap();
+        add("Two", "ac/dc", Some("LIVE"));
+        assert!(import().unwrap_err().to_string().contains("sameFolder"));
+        assert!(!root.join("out").exists());
         fs::remove_dir_all(&root).unwrap();
     }
 }

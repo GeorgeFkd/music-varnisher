@@ -125,6 +125,7 @@ mod tests {
             repair_library_folder: "/old".to_owned(),
             repair_destination_folder: String::new(),
             repair_uniform_names: false,
+            repair_artist_album_folders: true,
             repair_in_place: false,
             album_cache_file: String::new(),
             official_videos_file: String::new(),

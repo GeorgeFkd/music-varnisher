@@ -6,7 +6,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs, io,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,7 @@ use crate::{
     is_audio_and_supported,
     message::{Message, Param},
     msg,
-    paths::sanitize_component,
+    paths::{artist_album_folder, sanitize_component},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +53,8 @@ pub enum FixKind {
     /// Tags that rules of the user remove
     Tags,
     Genres,
+    /// The folder is moved to "Artist/Album"
+    Folder,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,6 +174,8 @@ pub struct FolderRepair {
     pub tracks: Vec<TrackRepair>,
     /// Not loaded yet, as that isn't needed for showing the fixes
     pub cover: Option<CoverRef>,
+    /// Where the folder goes, relative to the library. `None` if it stays.
+    pub target_folder: Option<String>,
 }
 
 struct Track {
@@ -286,6 +290,8 @@ pub struct CheckOptions {
     /// All files get the "T001-" form that importing uses, even if their current names sort
     /// correctly
     pub uniform_names: bool,
+    /// The library with the folder, if albums should be in "Artist/Album" folders inside it
+    pub artist_album_in: Option<PathBuf>,
     /// Also the volume of each song on its own
     pub track_gain: bool,
     pub tag_rules: TagRules,
@@ -300,6 +306,7 @@ pub fn check_folder(
     let CheckOptions {
         noise_words: noise,
         uniform_names,
+        artist_album_in,
         track_gain,
         tag_rules,
     } = options;
@@ -528,6 +535,28 @@ pub fn check_folder(
         fixes.extend(volume_fix(&tracks, &new_gains, track_gain));
     }
 
+    // Only with names that all songs have in the end
+    let is_common = |fix: FixKind| is_enabled(fix) || fixes.iter().all(|f| f.kind != fix);
+    let new_folder = match (artist_album_in, &album_artist, &common_album) {
+        (Some(library), Some(artist), Some(album))
+            if is_common(FixKind::Artist) && is_common(FixKind::Album) =>
+        {
+            let current = dir.strip_prefix(library).unwrap_or(dir);
+            artist_album_folder(artist, album)
+                .filter(|new| Path::new(new) != current)
+                .map(|new| (current.to_string_lossy().replace('\\', "/"), new))
+        }
+        _ => None,
+    };
+    if let Some((current, new)) = &new_folder {
+        let mut fix = new_fix(FixKind::Folder, msg!("backend.fix.folder"));
+        fix.changes.push(Change {
+            before: current.clone().into(),
+            after: new.clone().into(),
+        });
+        fixes.push(fix);
+    }
+
     for fix in &mut fixes {
         let is_kept = fix.cover.as_ref().is_some_and(|c| c.is_kept);
         // A cover that was only offered, while the tracks keep the one they share
@@ -593,6 +622,9 @@ pub fn check_folder(
         },
         tracks: repairs,
         cover: new_cover,
+        target_folder: new_folder
+            .map(|(_, new)| new)
+            .filter(|_| is_enabled(FixKind::Folder)),
     })
 }
 

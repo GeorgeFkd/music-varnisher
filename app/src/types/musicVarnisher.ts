@@ -48,6 +48,7 @@ export interface AppConfig {
   repairLibraryFolder: string;
   repairDestinationFolder: string;
   repairUniformNames: boolean;
+  repairArtistAlbumFolders: boolean;
   repairInPlace: boolean;
   albumCacheFile: string;
   officialVideosFile: string;
@@ -71,6 +72,19 @@ export interface ExecuteProgress {
   message: Message;
 }
 
+/** What a library is checked and repaired with */
+export interface CheckSettings {
+  libraryFolder: string;
+  noiseWords: string[];
+  /** Use the "T001-" form for all file names */
+  uniformNames: boolean;
+  /** Move albums to "Artist/Album" folders */
+  artistAlbumFolders: boolean;
+  /** Also the volume tags of each song */
+  trackVolume: boolean;
+  tagRules: TagRule[];
+}
+
 export type FolderKind = "album" | "playlist";
 export type FixKind =
   | "artist"
@@ -82,7 +96,8 @@ export type FixKind =
   | "lyrics"
   | "volume"
   | "tags"
-  | "genres";
+  | "genres"
+  | "folder";
 export type NumberSource = "tags" | "fileNames" | "alphabetical";
 
 export type CoverSource =

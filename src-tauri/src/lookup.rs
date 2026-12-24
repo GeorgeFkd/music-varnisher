@@ -21,7 +21,7 @@ use music_varnisher::backend::lyrics_lookup::{
 use music_varnisher::backend::musicbrainz::MusicBrainz;
 use music_varnisher::message::{Message, raw};
 use music_varnisher::msg;
-use music_varnisher::paths::{expand_tilde, get_only_audio_files, is_plain_name};
+use music_varnisher::paths::{expand_tilde, get_only_audio_files, is_folder_path, is_plain_name};
 use std::collections::BTreeMap;
 
 #[tauri::command]
@@ -36,7 +36,7 @@ fn look_up_album_impl(
     catalog: &dyn MusicCatalog,
 ) -> Result<AlbumLookup, Message> {
     let dir = expand_tilde(&req.parent_folder).join(&req.folder);
-    if !is_plain_name(&req.folder) || !dir.is_dir() {
+    if !is_folder_path(&req.folder) || !dir.is_dir() {
         return Err(msg!("backend.error.invalidFolder", path = &dir));
     }
     let files = get_only_audio_files(&dir);
@@ -127,7 +127,7 @@ fn look_up_lyrics_impl(
     catalog: &dyn LyricsCatalog,
 ) -> Result<LyricsLookup, Message> {
     let dir = expand_tilde(&req.parent_folder).join(&req.folder);
-    if !is_plain_name(&req.folder) || !dir.is_dir() {
+    if !is_folder_path(&req.folder) || !dir.is_dir() {
         return Err(msg!("backend.error.invalidFolder", path = &dir));
     }
     let cache_dir = expand_tilde(&req.cache_file).with_file_name("lyrics");

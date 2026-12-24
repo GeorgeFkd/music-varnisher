@@ -130,6 +130,20 @@ export function GlobalSettingsSection({
               <label className={styles.checkboxLabel}>
                 <input
                   type="checkbox"
+                  checked={isPluginEnabled("artist_album_folders", false)}
+                  onChange={() => onTogglePlugin("artist_album_folders")}
+                />
+                <span>{t("options.artistAlbum")}</span>
+              </label>
+              <span className={styles.helperNote}>
+                {t("options.artistAlbumNote")}
+              </span>
+            </div>
+
+            <div className={styles.actionWithNote}>
+              <label className={styles.checkboxLabel}>
+                <input
+                  type="checkbox"
                   checked={isPluginEnabled("volume_normalisation", false)}
                   onChange={() => onTogglePlugin("volume_normalisation")}
                 />

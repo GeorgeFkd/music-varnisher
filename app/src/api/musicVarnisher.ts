@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  CheckSettings,
   LyricsLookup,
   LyricsQuery,
   MeasuredGain,
@@ -87,50 +88,34 @@ export async function executePlan(
 }
 
 export function checkLibrary(
-  libraryFolder: string,
-  noiseWords: string[],
-  uniformNames: boolean,
-  trackVolume: boolean,
-  tagRules: TagRule[],
+  settings: CheckSettings,
   decisions: Record<string, RepairDecisions>
 ): Promise<LibraryCheck> {
   return invoke<LibraryCheck>("check_library", {
-    req: { libraryFolder, noiseWords, uniformNames, trackVolume, tagRules, decisions },
+    req: { ...settings, decisions },
   });
 }
 
 export function checkLibraryFolder(
-  libraryFolder: string,
+  settings: CheckSettings,
   folder: string,
-  noiseWords: string[],
-  uniformNames: boolean,
-  trackVolume: boolean,
-  tagRules: TagRule[],
   decisions: RepairDecisions
 ): Promise<FolderReport> {
   return invoke<FolderReport>("check_library_folder", {
-    req: { libraryFolder, folder, noiseWords, uniformNames, trackVolume, tagRules, decisions },
+    req: { ...settings, folder, decisions },
   });
 }
 
 export function createRepairedCopy(
-  libraryFolder: string,
+  settings: CheckSettings,
   destinationFolder: string,
-  noiseWords: string[],
-  uniformNames: boolean,
-  trackVolume: boolean,
-  tagRules: TagRule[],
   decisions: Record<string, RepairDecisions>,
   officialVideosFile: string
 ): Promise<RepairResult> {
   return invoke<RepairResult>("create_repaired_copy", {
     req: {
-      libraryFolder,
+      ...settings,
       destinationFolder,
-      noiseWords,
-      uniformNames,
-      trackVolume,
-      tagRules,
       decisions,
       officialVideosFile,
     },
@@ -149,22 +134,14 @@ export function lookUpAlbum(
 
 /** Changes the library itself. */
 export function repairInPlace(
-  libraryFolder: string,
-  noiseWords: string[],
-  uniformNames: boolean,
-  trackVolume: boolean,
-  tagRules: TagRule[],
+  settings: CheckSettings,
   decisions: Record<string, RepairDecisions>,
   officialVideosFile: string
 ): Promise<InPlaceResult> {
   return invoke<InPlaceResult>("repair_in_place", {
     req: {
-      libraryFolder,
+      ...settings,
       destinationFolder: "",
-      noiseWords,
-      uniformNames,
-      trackVolume,
-      tagRules,
       decisions,
       officialVideosFile,
     },
