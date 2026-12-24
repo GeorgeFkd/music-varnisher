@@ -1,30 +1,26 @@
 import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import styles from "./CopyablePath.module.css";
 
 export interface CopyablePathProps {
   /** Null or empty if it isn't known */
   path: string | null;
-  /** What the path is for, e.g. "settings file" */
-  name: string;
+  /** For screen readers, as in "Copy the path of the settings file" */
+  copyLabel: string;
 }
 
-type CopyState = "idle" | "copied" | "failed";
-
-const LABELS: Record<CopyState, string> = {
-  idle: "Copy",
-  copied: "Copied",
-  failed: "Can't copy",
-};
+type CopyState = "copy" | "copied" | "failed";
 
 const RESET_AFTER_MS = 2000;
 
 /** A path with a button that copies it to the clipboard. */
-export function CopyablePath({ path, name }: CopyablePathProps) {
-  const [state, setState] = useState<CopyState>("idle");
+export function CopyablePath({ path, copyLabel }: CopyablePathProps) {
+  const { t } = useTranslation();
+  const [state, setState] = useState<CopyState>("copy");
 
   useEffect(() => {
-    if (state === "idle") return;
-    const timer = setTimeout(() => setState("idle"), RESET_AFTER_MS);
+    if (state === "copy") return;
+    const timer = setTimeout(() => setState("copy"), RESET_AFTER_MS);
     return () => clearTimeout(timer);
   }, [state]);
 
@@ -39,14 +35,14 @@ export function CopyablePath({ path, name }: CopyablePathProps) {
 
   return (
     <div className={styles.row}>
-      <span className={styles.path}>{path || "Not available"}</span>
+      <span className={styles.path}>{path || t("path.notAvailable")}</span>
       {path && (
         <button
           type="button"
           className={styles.copyBtn}
           onClick={() => void copy(path)}
-          aria-label={`Copy the path of the ${name}`}
-          title="Copy the path"
+          aria-label={copyLabel}
+          title={t("path.copyPath")}
         >
           <svg
             viewBox="0 0 24 24"
@@ -68,7 +64,7 @@ export function CopyablePath({ path, name }: CopyablePathProps) {
               </>
             )}
           </svg>
-          <span role="status">{LABELS[state]}</span>
+          <span role="status">{t(`path.${state}`)}</span>
         </button>
       )}
     </div>

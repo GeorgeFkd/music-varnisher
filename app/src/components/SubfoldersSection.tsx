@@ -1,6 +1,7 @@
 import { useMemo } from "react";
+import type { TFunction } from "i18next";
+import { Trans, useTranslation } from "react-i18next";
 import type {
-  LyricsState,
   CoverChoice,
   CoverOption,
   FolderOverride,
@@ -13,6 +14,7 @@ import {
   lookupState,
   type LookupStates,
 } from "../hooks/useAlbumLookups";
+import { translate } from "../i18n/message";
 import { CoverChoices } from "./CoverChoices";
 import { IgnoreButtons, IgnoredSummary } from "./IgnoreButtons";
 import ignoreStyles from "./IgnoreButtons.module.css";
@@ -20,21 +22,23 @@ import { LookupNote } from "./LookupNote";
 import { NameChoices } from "./NameChoices";
 import styles from "./SubfoldersSection.module.css";
 
-const LYRICS_LABELS: Record<LyricsState, string> = {
-  none: "–",
-  plain: "plain",
-  timed: "timed",
-};
+const NONE = "–";
 
 /** What the copy will have. */
-function lyricsLabel({ lyrics, lyricsState }: PlannedTrack): string {
+function lyricsLabel(
+  t: TFunction,
+  { lyrics, lyricsState }: PlannedTrack
+): string {
   const isBetter =
     lyrics !== null &&
     (lyricsState === "none" ||
       (lyricsState === "plain" && lyrics.state === "timed"));
-  return isBetter
-    ? `${LYRICS_LABELS[lyrics.state]} (new)`
-    : LYRICS_LABELS[lyricsState];
+  if (isBetter && lyrics.state !== "none") {
+    return lyrics.state === "timed"
+      ? t("library.lyrics.timedNew")
+      : t("library.lyrics.plainNew");
+  }
+  return lyricsState === "none" ? NONE : t(`library.lyrics.${lyricsState}`);
 }
 
 export interface SubfoldersSectionProps {
@@ -93,6 +97,7 @@ export function SubfoldersSection({
   onIgnoreOnly,
   onIncludeAll,
 }: SubfoldersSectionProps) {
+  const { t } = useTranslation();
   // Folders that needed review when the plan was calculated stay last,
   // even after they are fixed or marked as reviewed.
   const folders = useMemo(() => {
@@ -104,29 +109,42 @@ export function SubfoldersSection({
   const ignoredCount = folders.filter((f) => ignoredFolders[f.id]).length;
 
   return (
-    <section className={styles.section} aria-label="Subfolders and plan review">
-      <h2 className={styles.heading}>Subfolders</h2>
+    <section className={styles.section} aria-label={t("library.section")}>
+      <h2 className={styles.heading}>{t("library.subfolders")}</h2>
 
       {!folderScan ? (
-        <p className={styles.info}>Select a music folder to view its subfolders.</p>
+        <p className={styles.info}>{t("library.selectFirst")}</p>
       ) : (
         <>
           <p className={styles.info}>
-            Scanned <strong>{folderScan.summary.sourceFolder}</strong> —{" "}
-            {folderScan.summary.totalMp3s} MP3(s) across {folders.length}{" "}
-            subfolder(s).
-            {!plan && " Click Calculate Changes to generate an editable plan."}
+            <Trans
+              t={t}
+              i18nKey="library.scanned"
+              values={{
+                folder: folderScan.summary.sourceFolder,
+                files: t("library.scannedFiles", {
+                  count: folderScan.summary.totalMp3s,
+                }),
+                folders: t("library.scannedFolders", {
+                  count: folders.length,
+                }),
+              }}
+              components={{ strong: <strong /> }}
+            />
+            {!plan && ` ${t("library.clickCalculate")}`}
           </p>
 
           <IgnoredSummary
             count={ignoredCount}
-            total={folders.length}
-            effect="not calculated, looked up or copied"
+            text={t("library.ignoring", {
+              ignored: ignoredCount,
+              count: folders.length,
+            })}
             onIncludeAll={onIncludeAll}
           />
 
           {folders.length === 0 && (
-            <p className={styles.info}>No MP3 subfolders were found in this folder.</p>
+            <p className={styles.info}>{t("library.noSubfolders")}</p>
           )}
 
           <div className={styles.list}>
@@ -188,21 +206,23 @@ export function SubfoldersSection({
                       {folder.name}
                     </span>
                     <span className={styles.badge}>
-                      {sub ? sub.tracks.length : folder.mp3Count} track(s)
+                      {t("library.tracks", {
+                        count: sub ? sub.tracks.length : folder.mp3Count,
+                      })}
                     </span>
                     {showReviewState && (
                       <span className={`${styles.badge} ${styles.badgeReview}`}>
-                        needs review
+                        {t("library.needsReview")}
                       </span>
                     )}
                     {isReviewed && (
                       <span className={`${styles.badge} ${styles.badgeReviewed}`}>
-                        reviewed
+                        {t("library.reviewed")}
                       </span>
                     )}
                     {isModified && (
                       <span className={`${styles.badge} ${styles.badgeEdited}`}>
-                        edited
+                        {t("library.edited")}
                       </span>
                     )}
                     <IgnoreButtons
@@ -216,19 +236,18 @@ export function SubfoldersSection({
                   <div className={styles.folderBody}>
                     {isIgnored && (
                       <p className={styles.info}>
-                        Ignored: this folder is not calculated, looked up or
-                        copied.
+                        {t("library.ignored")}
                       </p>
                     )}
                     {!isIgnored && plan && !sub && (
                       <p className={styles.info}>
-                        Click Calculate Changes again to include this folder.
+                        {t("library.includeAgain")}
                       </p>
                     )}
                     {sub?.conflicts.map(({ field, names }) => (
                       <NameChoices
                         key={field}
-                        label={`Conflicting ${field} names, click one to use it:`}
+                        label={t(`library.${field}Conflict`)}
                         names={names}
                         selected={sub[field]}
                         onPick={(name) => onUpdateField(folder.id, field, name)}
@@ -237,7 +256,7 @@ export function SubfoldersSection({
 
                     {sub?.needsLookup && !sub.album.trim() && (
                       <p className={styles.info}>
-                        No album tag found in any file.
+                        {t("library.noAlbumTag")}
                       </p>
                     )}
                     <LookupNote
@@ -249,7 +268,7 @@ export function SubfoldersSection({
                     {sub?.needsReview && sub.warnings.length > 0 && (
                       <ul className={styles.warnings} role="alert">
                         {sub.warnings.map((warn, idx) => (
-                          <li key={`${folder.id}-warn-${idx}`}>{warn}</li>
+                          <li key={`${folder.id}-warn-${idx}`}>{translate(t, warn)}</li>
                         ))}
                       </ul>
                     )}
@@ -257,9 +276,9 @@ export function SubfoldersSection({
                     <div className={styles.fields}>
                       <label className={styles.field}>
                         <span>
-                          Artist{" "}
+                          {t("library.artist")}{" "}
                           {artistEdited && (
-                            <span className={styles.pinned}>(edited)</span>
+                            <span className={styles.pinned}>{t("library.editedNote")}</span>
                           )}
                         </span>
                         <input
@@ -270,15 +289,15 @@ export function SubfoldersSection({
                           onChange={(e) =>
                             onUpdateField(folder.id, "artist", e.target.value)
                           }
-                          placeholder="Enter artist name"
+                          placeholder={t("library.enterArtist")}
                         />
                       </label>
 
                       <label className={styles.field}>
                         <span>
-                          Album{" "}
+                          {t("library.album")}{" "}
                           {albumEdited && (
-                            <span className={styles.pinned}>(edited)</span>
+                            <span className={styles.pinned}>{t("library.editedNote")}</span>
                           )}
                         </span>
                         <input
@@ -289,12 +308,12 @@ export function SubfoldersSection({
                           onChange={(e) =>
                             onUpdateField(folder.id, "album", e.target.value)
                           }
-                          placeholder="Enter album name"
+                          placeholder={t("library.enterAlbum")}
                         />
                       </label>
 
                       <label className={styles.field}>
-                        <span>Destination override</span>
+                        <span>{t("library.destinationOverride")}</span>
                         <input
                           className={`${styles.input} ${destEdited ? styles.inputModified : ""
                             }`}
@@ -311,7 +330,7 @@ export function SubfoldersSection({
                           placeholder={
                             sub?.effectiveDestination ||
                             defaultDestination ||
-                            "Uses global destination"
+                            t("library.usesGlobalDestination")
                           }
                         />
                       </label>
@@ -319,7 +338,7 @@ export function SubfoldersSection({
 
                     {sub?.cover && sub.cover.state !== "same" && (
                       <div className={styles.cover}>
-                        <span className={styles.coverTitle}>Cover</span>
+                        <span className={styles.coverTitle}>{t("library.cover")}</span>
                         <LookupNote
                           className={styles.info}
                           kind="cover"
@@ -355,19 +374,24 @@ export function SubfoldersSection({
                     ) : (
                       sub?.measuredGain && (
                         <p className={styles.info}>
-                          Volume of the album measured:{" "}
-                          {formatGain(sub.measuredGain.gain.gainHundredths)}.
+                          {t("library.volumeMeasured", {
+                            gain: formatGain(
+                              sub.measuredGain.gain.gainHundredths
+                            ),
+                          })}
                         </p>
                       )
                     )}
 
                     {sub && sub.unwantedTags.length > 0 && (
                       <p className={styles.info}>
-                        Unwanted tags are removed:{" "}
-                        {sub.unwantedTags
-                          .map(({ tag, songs }) => `${tag} (${songs} song(s))`)
-                          .join(", ")}
-                        .
+                        {t("library.unwantedTags", {
+                          tags: sub.unwantedTags
+                            .map(({ tag, songs }) =>
+                              t("library.unwantedTag", { tag, count: songs })
+                            )
+                            .join(", "),
+                        })}
                       </p>
                     )}
 
@@ -378,7 +402,7 @@ export function SubfoldersSection({
                           className={isReviewed ? styles.reviewBtnDone : styles.reviewBtn}
                           onClick={() => onToggleReviewed(folder.id)}
                         >
-                          {isReviewed ? "Reviewed ✓ (click to undo)" : "Mark as reviewed"}
+                          {isReviewed ? t("library.undoReviewed") : t("library.markReviewed")}
                         </button>
                       </div>
                     )}
@@ -388,12 +412,12 @@ export function SubfoldersSection({
                         <table className={styles.table}>
                           <thead>
                             <tr>
-                              <th>Include</th>
-                              <th>#</th>
-                              <th>Title</th>
-                              {showLyrics && <th>Lyrics</th>}
-                              <th>Source file</th>
-                              <th>Target file</th>
+                              <th>{t("library.column.include")}</th>
+                              <th>{t("library.column.number")}</th>
+                              <th>{t("library.column.title")}</th>
+                              {showLyrics && <th>{t("library.column.lyrics")}</th>}
+                              <th>{t("library.column.source")}</th>
+                              <th>{t("library.column.target")}</th>
                             </tr>
                           </thead>
                           <tbody>
@@ -408,7 +432,9 @@ export function SubfoldersSection({
                                         included: e.target.checked,
                                       })
                                     }
-                                    aria-label={`Include ${track.sourceFile}`}
+                                    aria-label={t("library.includeTrack", {
+                                      file: track.sourceFile,
+                                    })}
                                   />
                                 </td>
                                 <td>
@@ -441,7 +467,7 @@ export function SubfoldersSection({
                                 </td>
                                 {showLyrics && (
                                   <td className={styles.lyrics}>
-                                    {lyricsLabel(track)}
+                                    {lyricsLabel(t, track)}
                                   </td>
                                 )}
                                 <td className={styles.sourceFile}>{track.sourceFile}</td>

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Trans, useTranslation } from "react-i18next";
 import type { MusicVarnisher } from "../hooks/useMusicVarnisher";
 import {
   folderState,
@@ -11,6 +12,7 @@ import { LookupProgress } from "../components/LookupProgress";
 import { Modal } from "../components/Modal";
 import { ProgressStatus } from "../components/ProgressStatus";
 import { RepairFolder } from "../components/RepairFolder";
+import { translate } from "../i18n/message";
 import styles from "./RepairPage.module.css";
 
 export interface RepairPageProps {
@@ -29,16 +31,23 @@ function formatSize(bytes: number): string {
 }
 
 function VideoNote({ count, listFile }: { count: number; listFile: string }) {
+  const { t } = useTranslation();
   if (count === 0) return null;
   return (
     <p>
-      {count} track(s) were official videos and are listed in{" "}
-      <strong>{listFile}</strong>.
+      <Trans
+        t={t}
+        i18nKey="repair.videos"
+        count={count}
+        values={{ path: listFile }}
+        components={{ strong: <strong /> }}
+      />
     </p>
   );
 }
 
 export function RepairPage({ mv }: RepairPageProps) {
+  const { t } = useTranslation();
   const repair = useLibraryRepair(mv);
   const [isConfirming, setIsConfirming] = useState<boolean>(false);
   const [showAll, setShowAll] = useState<boolean>(false);
@@ -61,22 +70,20 @@ export function RepairPage({ mv }: RepairPageProps) {
   return (
     <>
       <p className={styles.intro}>
-        Finds problems in a library you already have: folders that each contain
-        the mp3s of an album or a playlist. Nothing is written until you click the
-        button at the bottom.
+        {t("repair.intro")}
       </p>
 
-      <section className={styles.folders} aria-label="Folders">
+      <section className={styles.folders} aria-label={t("repair.folders")}>
         <button
           type="button"
           className={styles.btn}
           onClick={() => void repair.pickLibrary()}
           disabled={isBusy}
         >
-          Select library
+          {t("repair.selectLibrary")}
         </button>
         <span className={styles.path}>
-          {mv.repairLibraryFolder || "Nothing selected"}
+          {mv.repairLibraryFolder || t("common.nothingSelected")}
         </span>
         {!inPlace && (
           <>
@@ -86,16 +93,16 @@ export function RepairPage({ mv }: RepairPageProps) {
               onClick={() => void repair.pickDestination()}
               disabled={isBusy}
             >
-              Select where to put the copy
+              {t("repair.selectCopyFolder")}
             </button>
             <span className={styles.path}>
-              {mv.repairDestinationFolder || "Nothing selected"}
+              {mv.repairDestinationFolder || t("common.nothingSelected")}
             </span>
           </>
         )}
       </section>
 
-      <div className={styles.modes} role="radiogroup" aria-label="Where to repair">
+      <div className={styles.modes} role="radiogroup" aria-label={t("repair.where")}>
         <label className={styles.option}>
           <input
             type="radio"
@@ -104,9 +111,9 @@ export function RepairPage({ mv }: RepairPageProps) {
             disabled={isBusy}
             onChange={() => mv.setRepairInPlace(false)}
           />
-          Repair a copy
+          {t("repair.copy")}
           <span className={styles.optionNote}>
-            (needs space for the whole library, which is not changed)
+            {t("repair.copyNote")}
           </span>
         </label>
         <label className={styles.option}>
@@ -117,9 +124,9 @@ export function RepairPage({ mv }: RepairPageProps) {
             disabled={isBusy}
             onChange={() => mv.setRepairInPlace(true)}
           />
-          Repair in place
+          {t("repair.inPlace")}
           <span className={styles.optionNote}>
-            (changes your files directly, can&apos;t be undone)
+            {t("repair.inPlaceNote")}
           </span>
         </label>
       </div>
@@ -131,18 +138,27 @@ export function RepairPage({ mv }: RepairPageProps) {
           disabled={isBusy}
           onChange={(e) => void repair.setUniformNames(e.target.checked)}
         />
-        Use T001- names in all folders
+        {t("repair.uniformNames")}
         <span className={styles.optionNote}>
-          (01. Song.mp3 becomes T001-Song.mp3, as when importing)
+          {t("repair.uniformNamesNote")}
         </span>
       </label>
 
       {check && (
-        <section className={styles.results} aria-label="Problems found">
+        <section className={styles.results} aria-label={t("repair.problemsFound")}>
           <div className={styles.overview}>
             <p>
-              <strong>{folders.length} folder(s):</strong> {count("fine")} fine
-              · {count("ready")} ready · {count("choice")} need a choice
+              <Trans
+                t={t}
+                i18nKey="repair.overview"
+                count={folders.length}
+                values={{
+                  fine: count("fine"),
+                  ready: count("ready"),
+                  choice: count("choice"),
+                }}
+                components={{ strong: <strong /> }}
+              />
             </p>
             <label className={styles.showAll}>
               <input
@@ -150,20 +166,22 @@ export function RepairPage({ mv }: RepairPageProps) {
                 checked={showAll}
                 onChange={(e) => setShowAll(e.target.checked)}
               />
-              Show folders without problems
+              {t("repair.showAll")}
             </label>
           </div>
           <IgnoredSummary
             count={ignoredCount}
-            total={folders.length}
-            effect="not looked up or repaired"
+            text={t("repair.ignoring", {
+              ignored: ignoredCount,
+              count: folders.length,
+            })}
             disabled={isBusy}
             onIncludeAll={repair.includeAll}
           />
           {visible.map((folder) => (
             <RepairFolder key={folder.name} folder={folder} repair={repair} />
           ))}
-          {visible.length === 0 && <p>No problems were found.</p>}
+          {visible.length === 0 && <p>{t("repair.noProblems")}</p>}
         </section>
       )}
 
@@ -180,14 +198,26 @@ export function RepairPage({ mv }: RepairPageProps) {
           >
             {inPlaceResult.error && (
               <p>
-                {inPlaceResult.error}. The folders before it are repaired, and no
-                track was lost. Check the library again to repair the rest.
+                {t("repair.stopped", {
+                  reason: translate(t, inPlaceResult.error),
+                })}
               </p>
             )}
             <p>
-              Repaired {inPlaceResult.repairedFolders} folder(s) and changed{" "}
-              {inPlaceResult.changedFiles} file(s) in{" "}
-              <strong>{inPlaceResult.path}</strong>.
+              <Trans
+                t={t}
+                i18nKey="repair.repairedInPlace"
+                values={{
+                  folders: t("repair.repairedFolders", {
+                    count: inPlaceResult.repairedFolders,
+                  }),
+                  files: t("repair.repairedFiles", {
+                    count: inPlaceResult.changedFiles,
+                  }),
+                  path: inPlaceResult.path,
+                }}
+                components={{ strong: <strong /> }}
+              />
             </p>
             <VideoNote
               count={inPlaceResult.officialVideos}
@@ -196,8 +226,9 @@ export function RepairPage({ mv }: RepairPageProps) {
             {!inPlaceResult.error &&
               inPlaceResult.unrepairedFolders.length > 0 && (
                 <p>
-                  Still with problems:{" "}
-                  {inPlaceResult.unrepairedFolders.join(", ")}
+                  {t("repair.stillProblems", {
+                    folders: inPlaceResult.unrepairedFolders.join(", "),
+                  })}
                 </p>
               )}
           </div>
@@ -206,9 +237,20 @@ export function RepairPage({ mv }: RepairPageProps) {
         {result && (
           <div className={styles.result} role="status">
             <p>
-              Repaired {result.repairedFolders} folder(s) and copied{" "}
-              {result.copiedFiles} file(s) to <strong>{result.path}</strong>.
-              Your library was not changed.
+              <Trans
+                t={t}
+                i18nKey="repair.repairedCopy"
+                values={{
+                  folders: t("repair.repairedFolders", {
+                    count: result.repairedFolders,
+                  }),
+                  files: t("repair.repairedFiles", {
+                    count: result.copiedFiles,
+                  }),
+                  path: result.path,
+                }}
+                components={{ strong: <strong /> }}
+              />
             </p>
             <VideoNote
               count={result.officialVideos}
@@ -216,13 +258,16 @@ export function RepairPage({ mv }: RepairPageProps) {
             />
             {result.unrepairedFolders.length > 0 && (
               <p>
-                Still with problems: {result.unrepairedFolders.join(", ")}
+                {t("repair.stillProblems", {
+                  folders: result.unrepairedFolders.join(", "),
+                })}
               </p>
             )}
             {result.skippedFiles.length > 0 && (
               <p>
-                Links are not copied, so these are missing:{" "}
-                {result.skippedFiles.join(", ")}
+                {t("repair.linksMissing", {
+                  files: result.skippedFiles.join(", "),
+                })}
               </p>
             )}
           </div>
@@ -232,12 +277,16 @@ export function RepairPage({ mv }: RepairPageProps) {
           {check && !result && (
             <span className={styles.plan}>
               {inPlace
-                ? `Repairs ${toRepair} folder(s) directly in your library.`
-                : `Copies the whole library (${formatSize(check.totalBytes)}) to “${check.copyName}” and repairs ${toRepair} folder(s).`}
+                ? t("repair.planInPlace", { count: toRepair })
+                : t("repair.planCopy", {
+                    size: formatSize(check.totalBytes),
+                    name: check.copyName,
+                    count: toRepair,
+                  })}
               {count("choice") > 0 &&
-                " Problems that still need a choice stay as they are."}
+                ` ${t("repair.choicesStay")}`}
               {ignoredCount > 0 &&
-                ` ${ignoredCount} ignored folder(s) stay as they are.`}
+                ` ${t("repair.ignoredStay", { count: ignoredCount })}`}
             </span>
           )}
           <button
@@ -246,7 +295,7 @@ export function RepairPage({ mv }: RepairPageProps) {
             onClick={() => void repair.runCheck()}
             disabled={isBusy || !mv.repairLibraryFolder}
           >
-            Check library
+            {t("repair.check")}
           </button>
           <button
             type="button"
@@ -261,17 +310,17 @@ export function RepairPage({ mv }: RepairPageProps) {
               (!inPlace && !mv.repairDestinationFolder)
             }
           >
-            {inPlace ? "Repair in place" : "Create repaired copy"}
+            {inPlace ? t("repair.inPlace") : t("repair.createCopy")}
           </button>
         </div>
       </div>
 
       <Modal
-        title="Change your library?"
+        title={t("repair.confirmTitle")}
         isOpen={isConfirming}
         onClose={() => setIsConfirming(false)}
         confirm={{
-          label: `Repair ${toRepair} folder(s)`,
+          label: t("repair.confirm", { count: toRepair }),
           onConfirm: () => {
             setIsConfirming(false);
             void repair.changeLibrary();
@@ -279,9 +328,12 @@ export function RepairPage({ mv }: RepairPageProps) {
         }}
       >
         <p>
-          The ticked fixes are written directly to the files in{" "}
-          <strong className={styles.path}>{check?.libraryFolder}</strong>. File
-          names and tags change, and <strong>this can&apos;t be undone</strong>.
+          <Trans
+            t={t}
+            i18nKey="repair.confirmText"
+            values={{ path: check?.libraryFolder ?? "" }}
+            components={{ strong: <strong className={styles.path} /> }}
+          />
         </p>
       </Modal>
     </>

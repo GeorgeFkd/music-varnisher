@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     backend::album_lookup::{ErrorType, LookupError, normalize},
     ids::fnv1a,
+    message::raw,
+    msg,
     paths::write_atomically,
 };
 
@@ -76,22 +78,25 @@ pub fn find_genres_cached(
     min_votes: i32,
 ) -> Result<FoundGenres, LookupError> {
     if !cache_dir.is_absolute() {
-        let message = format!("the folder for genres needs a complete path: {cache_dir:?}");
+        let message = msg!("backend.reason.needsCompletePath", path = cache_dir);
         return Err(LookupError::Catalog(message));
     }
-    let catalog_error = |e: ErrorType| LookupError::Catalog(e.to_string());
     // Several artists in one tag are separated by a zero byte
     let artist = artist.split('\0').next().unwrap_or_default();
     let key = fnv1a(&format!("{}\0{}", normalize(artist), normalize(album)));
     let album_file = cache_dir.join(format!("album-{key:016x}.json"));
     let marker = cache_dir.join(format!("album-{key:016x}.none"));
-    let not_found = || LookupError::NoMatch(format!("{album:?} is not on MusicBrainz"));
+    let not_found =
+        || LookupError::NoMatch(msg!("backend.reason.albumNotOnMusicBrainz", album = album));
 
     let votes = match read_cached::<AlbumVotes>(&album_file) {
         Some(votes) => votes,
         None if is_recent(&marker) => return Err(not_found()),
         None => {
-            let Some(mut votes) = catalog.album_votes(artist, album).map_err(catalog_error)? else {
+            let Some(mut votes) = catalog
+                .album_votes(artist, album)
+                .map_err(LookupError::catalog)?
+            else {
                 save(&marker, b"")?;
                 return Err(not_found());
             };
@@ -111,7 +116,7 @@ pub fn find_genres_cached(
             from_artist: false,
         });
     }
-    let no_genres = || LookupError::NoMatch(format!("no genres for {album:?} or its artist"));
+    let no_genres = || LookupError::NoMatch(msg!("backend.reason.noGenres", album = album));
     // Used in a file name
     let Some(id) = votes
         .artist_id
@@ -123,7 +128,7 @@ pub fn find_genres_cached(
     let artist_votes = match read_cached::<Vec<Vote>>(&artist_file) {
         Some(votes) => votes,
         None => {
-            let votes = catalog.artist_genres(&id).map_err(catalog_error)?;
+            let votes = catalog.artist_genres(&id).map_err(LookupError::catalog)?;
             save(&artist_file, &to_json(&votes)?)?;
             votes
         }
@@ -147,9 +152,7 @@ fn genre_names(
     let text = match fs::read_to_string(&file).ok().filter(|_| is_recent(&file)) {
         Some(text) => text,
         None => {
-            let names = catalog
-                .all_genres()
-                .map_err(|e| LookupError::Catalog(e.to_string()))?;
+            let names = catalog.all_genres().map_err(LookupError::catalog)?;
             let text = names.join("\n");
             save(&file, text.as_bytes())?;
             text
@@ -177,16 +180,26 @@ fn read_cached<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
 }
 
 fn to_json(value: &impl Serialize) -> Result<Vec<u8>, LookupError> {
-    serde_json::to_vec(value).map_err(|e| LookupError::Catalog(e.to_string()))
+    serde_json::to_vec(value).map_err(|e| LookupError::catalog(e.into()))
 }
 
 fn save(path: &PathBuf, data: &[u8]) -> Result<(), LookupError> {
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)
-            .map_err(|e| LookupError::Catalog(format!("cannot create {dir:?}: {e}")))?;
+        fs::create_dir_all(dir).map_err(|e| {
+            LookupError::Catalog(msg!(
+                "backend.reason.cannotSave",
+                path = dir,
+                reason = raw(e)
+            ))
+        })?;
     }
-    write_atomically(path, data)
-        .map_err(|e| LookupError::Catalog(format!("cannot save {path:?}: {e}")))
+    write_atomically(path, data).map_err(|e| {
+        LookupError::Catalog(msg!(
+            "backend.reason.cannotSave",
+            path = path,
+            reason = raw(e)
+        ))
+    })
 }
 
 #[cfg(test)]

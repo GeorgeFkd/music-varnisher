@@ -6,6 +6,7 @@ import {
   type CSSProperties,
   type MouseEvent,
 } from "react";
+import { useTranslation } from "react-i18next";
 import { useCoverUrl } from "../hooks/useCoverUrl";
 import type { CoverOption } from "../types/musicVarnisher.ts";
 import styles from "./CoverZoom.module.css";
@@ -30,6 +31,7 @@ export function CoverZoom({
   label,
   onClose,
 }: CoverZoomProps) {
+  const { t } = useTranslation();
   const dialog = useRef<HTMLDialogElement>(null);
   const area = useRef<HTMLDivElement>(null);
   // The part of the image to keep in the middle, from 0 to 1
@@ -82,7 +84,7 @@ export function CoverZoom({
     <dialog
       ref={dialog}
       className={styles.dialog}
-      aria-label={`Cover: ${label}`}
+      aria-label={t("cover.zoomLabel", { name: label })}
       onClose={onClose}
       onClick={(event) => {
         // Only the part around the content is the dialog itself
@@ -100,7 +102,7 @@ export function CoverZoom({
           <button
             type="button"
             className={styles.btn}
-            aria-label="Zoom out"
+            aria-label={t("cover.zoomOut")}
             disabled={level === 0}
             onClick={() => changeLevel(level - 1)}
           >
@@ -109,19 +111,19 @@ export function CoverZoom({
           <button
             type="button"
             className={styles.btn}
-            aria-label="Zoom in"
+            aria-label={t("cover.zoomIn")}
             disabled={level === ZOOM_LEVELS.length - 1}
             onClick={() => changeLevel(level + 1)}
           >
             +
           </button>
           <button type="button" className={styles.btn} onClick={onClose}>
-            Close
+            {t("common.close")}
           </button>
         </header>
         <div ref={area} className={styles.area} style={size}>
           {hasFailed ? (
-            <p className={styles.failed}>The image can&apos;t be shown.</p>
+            <p className={styles.failed}>{t("cover.cannotShow")}</p>
           ) : (
             url && (
               <img

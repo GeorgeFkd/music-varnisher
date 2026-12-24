@@ -14,6 +14,10 @@ use std::{
     time::UNIX_EPOCH,
 };
 
+use crate::{
+    message::{Message, raw},
+    msg,
+};
 use ebur128::{Channel, EbuR128, Mode};
 use serde::{Deserialize, Serialize};
 use symphonia::core::{
@@ -113,21 +117,22 @@ impl MeasuredGain {
     }
 }
 
-fn new_meter(channels: u32, rate: u32) -> Result<EbuR128, String> {
+fn new_meter(channels: u32, rate: u32) -> Result<EbuR128, Message> {
     let mode = Mode::I | Mode::SAMPLE_PEAK | Mode::HISTOGRAM;
-    let mut meter = EbuR128::new(channels, rate, mode).map_err(|e| format!("{e:?}"))?;
+    let mut meter = EbuR128::new(channels, rate, mode)
+        .map_err(|e| msg!("backend.text", text = raw(format!("{e:?}"))))?;
     // A mono file is played on both speakers
     if channels == 1 {
         meter
             .set_channel(0, Channel::DualMono)
-            .map_err(|e| format!("{e:?}"))?;
+            .map_err(|e| msg!("backend.text", text = raw(format!("{e:?}"))))?;
     }
     Ok(meter)
 }
 
 /// Decodes the whole song. `None` if it was stopped.
-fn measure_song(path: &Path, should_stop: &dyn Fn() -> bool) -> Result<Option<EbuR128>, String> {
-    let file = File::open(path).map_err(|e| e.to_string())?;
+fn measure_song(path: &Path, should_stop: &dyn Fn() -> bool) -> Result<Option<EbuR128>, Message> {
+    let file = File::open(path).map_err(|e| msg!("backend.text", text = raw(e)))?;
     let source = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
     if let Some(extension) = path.extension().and_then(|e| e.to_str()) {
@@ -140,13 +145,15 @@ fn measure_song(path: &Path, should_stop: &dyn Fn() -> bool) -> Result<Option<Eb
             &FormatOptions::default(),
             &MetadataOptions::default(),
         )
-        .map_err(|e| format!("not readable audio ({e})"))?;
+        .map_err(|e| msg!("backend.reason.notAudio", reason = raw(e)))?;
     let mut format = probed.format;
-    let track = format.default_track().ok_or("no audio in it")?;
+    let track = format
+        .default_track()
+        .ok_or_else(|| msg!("backend.reason.noAudio"))?;
     let track_id = track.id;
     let mut decoder = symphonia::default::get_codecs()
         .make(&track.codec_params, &DecoderOptions::default())
-        .map_err(|e| format!("not readable audio ({e})"))?;
+        .map_err(|e| msg!("backend.reason.notAudio", reason = raw(e)))?;
 
     let mut meter: Option<EbuR128> = None;
     let mut samples: Option<SampleBuffer<f32>> = None;
@@ -157,7 +164,7 @@ fn measure_song(path: &Path, should_stop: &dyn Fn() -> bool) -> Result<Option<Eb
         let packet = match format.next_packet() {
             Ok(packet) => packet,
             Err(DecodeError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(e) => return Err(format!("reading failed ({e})")),
+            Err(e) => return Err(msg!("backend.reason.readingFailed", reason = raw(e))),
         };
         if packet.track_id() != track_id {
             continue;
@@ -166,13 +173,13 @@ fn measure_song(path: &Path, should_stop: &dyn Fn() -> bool) -> Result<Option<Eb
             Ok(decoded) => decoded,
             // A broken frame is skipped, as players do
             Err(DecodeError::DecodeError(_)) => continue,
-            Err(e) => return Err(format!("decoding failed ({e})")),
+            Err(e) => return Err(msg!("backend.reason.decodingFailed", reason = raw(e))),
         };
         let spec = *decoded.spec();
         let channels = spec.channels.count() as u32;
         let meter = match &mut meter {
             Some(meter) if meter.channels() == channels && meter.rate() == spec.rate => meter,
-            Some(_) => return Err("the format changes within the song".to_owned()),
+            Some(_) => return Err(msg!("backend.reason.formatChanges")),
             None => meter.insert(new_meter(channels, spec.rate)?),
         };
         let buffer = match &mut samples {
@@ -182,9 +189,11 @@ fn measure_song(path: &Path, should_stop: &dyn Fn() -> bool) -> Result<Option<Eb
         buffer.copy_interleaved_ref(decoded);
         meter
             .add_frames_f32(buffer.samples())
-            .map_err(|e| format!("{e:?}"))?;
+            .map_err(|e| msg!("backend.text", text = raw(format!("{e:?}"))))?;
     }
-    meter.map(Some).ok_or_else(|| "no audio in it".to_owned())
+    meter
+        .map(Some)
+        .ok_or_else(|| msg!("backend.reason.noAudio"))
 }
 
 /// Measures the songs `names` of `dir` together, on several threads. `None` if it was stopped.
@@ -193,16 +202,19 @@ pub fn measure_album(
     dir: &Path,
     names: &[&str],
     should_stop: &AtomicBool,
-) -> Result<Option<MeasuredGain>, String> {
+) -> Result<Option<MeasuredGain>, Message> {
     if names.is_empty() {
-        return Err("there are no songs".to_owned());
+        return Err(msg!("backend.reason.noSongs"));
     }
     let mut names = names.to_vec();
     names.sort_unstable();
     // Taken before decoding, so a change while measuring makes the result outdated
     let mut files = Vec::new();
     for name in &names {
-        files.push(MeasuredFile::read(dir, name).ok_or_else(|| format!("{name}: missing"))?);
+        files.push(
+            MeasuredFile::read(dir, name)
+                .ok_or_else(|| msg!("backend.reason.songMissing", file = *name))?,
+        );
     }
 
     let next = Mutex::new(names.iter().enumerate());
@@ -219,7 +231,7 @@ pub fn measure_album(
                         break;
                     };
                     let result = measure_song(&dir.join(name), &should_stop)
-                        .map_err(|e| format!("{name}: {e}"));
+                        .map_err(|e| msg!("backend.reason.song", file = *name, reason = e));
                     if result.is_err() {
                         has_failed.store(true, Ordering::Relaxed);
                     }
@@ -239,7 +251,7 @@ pub fn measure_album(
     let Some(meters) = meters.filter(|m| m.len() == names.len()) else {
         return Ok(None);
     };
-    let gain = gain_of(&meters)?.ok_or("the songs are silent")?;
+    let gain = gain_of(&meters)?.ok_or_else(|| msg!("backend.reason.silent"))?;
     let tracks = meters
         .iter()
         .map(|meter| gain_of(std::slice::from_ref(meter)))
@@ -252,16 +264,20 @@ pub fn measure_album(
 }
 
 /// The gain of the songs together. `None` if they are silent.
-fn gain_of(meters: &[EbuR128]) -> Result<Option<ReplayGain>, String> {
-    let loudness =
-        EbuR128::loudness_global_multiple(meters.iter()).map_err(|e| format!("{e:?}"))?;
+fn gain_of(meters: &[EbuR128]) -> Result<Option<ReplayGain>, Message> {
+    let loudness = EbuR128::loudness_global_multiple(meters.iter())
+        .map_err(|e| msg!("backend.text", text = raw(format!("{e:?}"))))?;
     if !loudness.is_finite() {
         return Ok(None);
     }
     let mut peak: f64 = 0.0;
     for meter in meters {
         for channel in 0..meter.channels() {
-            peak = peak.max(meter.sample_peak(channel).map_err(|e| format!("{e:?}"))?);
+            peak = peak.max(
+                meter
+                    .sample_peak(channel)
+                    .map_err(|e| msg!("backend.text", text = raw(format!("{e:?}"))))?,
+            );
         }
     }
     Ok(Some(ReplayGain {
@@ -420,7 +436,7 @@ pub(crate) mod tests {
         fs::write(dir.0.join("noise.mp3"), b"ID3 not really").unwrap();
         let stop = AtomicBool::new(false);
         let error = measure_album(&dir.0, &["noise.mp3"], &stop).unwrap_err();
-        assert!(error.starts_with("noise.mp3: "), "{error}");
+        assert_eq!(error.params["file"], "noise.mp3".into());
         fs::write(dir.0.join("silent.mp3"), b"").unwrap();
         assert!(measure_album(&dir.0, &["gone.mp3"], &stop).is_err());
     }

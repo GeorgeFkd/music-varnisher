@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     actions::{
-        album_tagger::common_value,
+        album_tagger::{NameTag, common_value},
         cover_art::{CoverChoice, CoverOption, CoverReport, CoverState, check_covers},
         name_shortener::{clean_title, split_number_prefix},
         numbered_name,
@@ -26,6 +26,8 @@ use crate::{
         tag_rules::{FrameKey, TagRules, UnwantedTag},
     },
     is_audio_and_supported,
+    message::{Message, Param},
+    msg,
     paths::sanitize_component,
 };
 
@@ -87,15 +89,20 @@ pub struct RepairDecisions {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Change {
-    pub before: String,
-    pub after: String,
+    pub before: Param,
+    pub after: Param,
+}
+
+/// Something about one file, as in "song.mp3: jazz".
+fn about(file: &str, value: impl Into<Param>) -> Param {
+    msg!("backend.change.file", file = file, value = value).into()
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Fix {
     pub kind: FixKind,
-    pub problem: String,
+    pub problem: Message,
     /// False if there is one obvious answer
     pub can_choose: bool,
     /// True until the user picks one of the options (or types a name)
@@ -139,7 +146,7 @@ pub struct FolderReport {
     /// The songs don't all have the same album volume tags, so they should be measured
     pub needs_volume: bool,
     /// Why the measured volume can't be used
-    pub volume_problem: Option<String>,
+    pub volume_problem: Option<Message>,
     /// Files with broken tags. They are ignored and stay as they are.
     pub unreadable: Vec<String>,
     /// Empty if the folder is fine
@@ -388,13 +395,13 @@ pub fn check_folder(
         .collect();
     let title_changes = tracks.iter().zip(&titles).filter_map(|(track, title)| {
         Some(Change {
-            before: track.title.clone()?,
-            after: title.clone()?,
+            before: track.title.clone()?.into(),
+            after: title.clone()?.into(),
         })
     });
     fixes.extend(name_fix(
         FixKind::Titles,
-        "title(s) contain the artist or noise words.",
+        |count| msg!("backend.fix.titles", count = count),
         title_changes.collect(),
     ));
 
@@ -408,13 +415,13 @@ pub fn check_folder(
     );
     let name_changes = tracks.iter().zip(&cleaned_names).filter_map(|(t, name)| {
         (t.name != *name).then(|| Change {
-            before: t.file_name.clone(),
-            after: full_name(&t.prefix, name, t),
+            before: t.file_name.clone().into(),
+            after: full_name(&t.prefix, name, t).into(),
         })
     });
     fixes.extend(name_fix(
         FixKind::FileNames,
-        "file name(s) contain the artist or noise words.",
+        |count| msg!("backend.fix.fileNames", count = count),
         name_changes.collect(),
     ));
 
@@ -499,10 +506,7 @@ pub fn check_folder(
     let (new_gain, volume_problem) = match &decisions.measured_gain {
         Some(measured) if needs_volume => match measured.is_current(dir, &all_files) {
             true => (Some(measured), None),
-            false => (
-                None,
-                Some("songs were changed since it was measured".to_owned()),
-            ),
+            false => (None, Some(msg!("backend.reason.songsChanged"))),
         },
         _ => (None, None),
     };
@@ -592,7 +596,7 @@ pub fn check_folder(
     })
 }
 
-fn new_fix(kind: FixKind, problem: String) -> Fix {
+fn new_fix(kind: FixKind, problem: Message) -> Fix {
     Fix {
         kind,
         problem,
@@ -609,16 +613,18 @@ fn new_fix(kind: FixKind, problem: String) -> Fix {
 }
 
 fn lyrics_fix(tracks: &[Track], new_lyrics: &[Option<&LyricsRef>]) -> Option<Fix> {
-    let describe = |state| match state {
-        LyricsState::None => MISSING,
-        LyricsState::Plain => "plain lyrics",
-        LyricsState::Timed => "timed lyrics",
+    let describe = |state| -> Param {
+        match state {
+            LyricsState::None => MISSING.into(),
+            LyricsState::Plain => msg!("backend.change.plainLyrics").into(),
+            LyricsState::Timed => msg!("backend.change.timedLyrics").into(),
+        }
     };
     let changes: Vec<Change> = tracks
         .iter()
         .zip(new_lyrics)
         .filter_map(|(track, new)| {
-            let line = |state| format!("{}: {}", track.file_name, describe(state));
+            let line = |state| about(&track.file_name, describe(state));
             Some(Change {
                 before: line(track.lyrics),
                 after: line(new.as_ref()?.state),
@@ -628,7 +634,7 @@ fn lyrics_fix(tracks: &[Track], new_lyrics: &[Option<&LyricsRef>]) -> Option<Fix
     if changes.is_empty() {
         return None;
     }
-    let problem = format!("Found online for {} track(s).", changes.len());
+    let problem = msg!("backend.fix.lyrics", count = changes.len());
     let mut fix = new_fix(FixKind::Lyrics, problem);
     fix.changes = changes;
     Some(fix)
@@ -645,18 +651,15 @@ fn tags_fix(tracks: &[Track], unwanted: &[Vec<UnwantedTag>]) -> Option<Fix> {
                 .map(|u| format!("{} “{}”", u.key.label(), u.value))
                 .collect();
             Change {
-                before: format!("{}: {}", track.file_name, tags.join(", ")),
-                after: format!("{}: removed", track.file_name),
+                before: about(&track.file_name, tags.join(", ")),
+                after: about(&track.file_name, msg!("backend.change.removed")),
             }
         })
         .collect();
     if changes.is_empty() {
         return None;
     }
-    let problem = format!(
-        "{} song(s) have tags that your rules remove.",
-        changes.len()
-    );
+    let problem = msg!("backend.fix.tags", count = changes.len());
     let mut fix = new_fix(FixKind::Tags, problem);
     fix.changes = changes;
     Some(fix)
@@ -672,14 +675,14 @@ fn genres_fix(tracks: &[Track], genres: &[String], gets_genres: &[bool]) -> Opti
         .zip(gets_genres)
         .filter(|(_, gets)| **gets)
         .map(|(track, _)| Change {
-            before: format!("{}: {}", track.file_name, describe(&track.genres)),
-            after: format!("{}: {}", track.file_name, describe(genres)),
+            before: about(&track.file_name, describe(&track.genres)),
+            after: about(&track.file_name, describe(genres)),
         })
         .collect();
     if changes.is_empty() {
         return None;
     }
-    let problem = format!("Found online: {}.", genres.join(", "));
+    let problem = msg!("backend.fix.genres", genres = genres.join(", "));
     let mut fix = new_fix(FixKind::Genres, problem);
     fix.changes = changes;
     Some(fix)
@@ -709,13 +712,15 @@ struct VolumeChange {
 fn volume_fix(tracks: &[Track], new: &[VolumeChange], track_gain: bool) -> Option<Fix> {
     let text = |gain: Option<i32>| gain.map_or(MISSING.to_owned(), format_gain);
     let line = |track: &Track, album: Option<i32>, track_value: Option<i32>| match track_gain {
-        true => format!(
-            "{}: album {}, track {}",
-            track.file_name,
-            text(album),
-            text(track_value)
+        true => about(
+            &track.file_name,
+            msg!(
+                "backend.change.gains",
+                album = text(album),
+                track = text(track_value)
+            ),
         ),
-        false => format!("{}: {}", track.file_name, text(album)),
+        false => about(&track.file_name, text(album)),
     };
     let changes: Vec<Change> = tracks
         .iter()
@@ -736,27 +741,30 @@ fn volume_fix(tracks: &[Track], new: &[VolumeChange], track_gain: bool) -> Optio
     let first = tracks.first().and_then(|t| t.album_gain);
     match without {
         0 if tracks.iter().any(|t| t.album_gain != first) => {
-            problems.push("The songs have different album volume tags.".to_owned())
+            problems.push(msg!("backend.fix.albumGainDiffers"))
         }
         0 => {}
-        n if n == tracks.len() => {
-            problems.push("No song has album volume tags (ReplayGain).".to_owned())
-        }
-        n => problems.push(format!(
-            "{n} song(s) have no album volume tags (ReplayGain)."
-        )),
+        n if n == tracks.len() => problems.push(msg!("backend.fix.noAlbumGain")),
+        n => problems.push(msg!("backend.fix.albumGainMissing", count = n)),
     }
     let without = tracks.iter().filter(|t| t.track_gain.is_none()).count();
     match without {
         0 => {}
         _ if !track_gain => {}
-        n if n == tracks.len() => problems.push("No song has track volume tags.".to_owned()),
-        n => problems.push(format!("{n} song(s) have no track volume tags.")),
+        n if n == tracks.len() => problems.push(msg!("backend.fix.noTrackGain")),
+        n => problems.push(msg!("backend.fix.trackGainMissing", count = n)),
     }
 
-    let mut fix = new_fix(FixKind::Volume, problems.join(" "));
+    if changes.is_empty() {
+        return None;
+    }
+    // At most one about the album and one about the tracks
+    let problem = problems
+        .into_iter()
+        .reduce(|first, second| msg!("backend.sentences", first = first, second = second))?;
+    let mut fix = new_fix(FixKind::Volume, problem);
     fix.changes = changes;
-    (!fix.changes.is_empty()).then_some(fix)
+    Some(fix)
 }
 
 /// `None` if there is nothing to do, or nothing that could be done.
@@ -769,21 +777,20 @@ fn cover_fix(
     let problem = match report.state {
         CoverState::Same if report.options.len() < 2 => return None,
         CoverState::Same => {
-            "All tracks share a cover. Another one was found online, choose it to use it."
-                .to_owned()
+            msg!("backend.fix.coverOffered")
         }
         CoverState::Missing if report.options.is_empty() && report.problem.is_none() => {
             return None;
         }
-        CoverState::Missing => "No track has a cover.".to_owned(),
+        CoverState::Missing => msg!("backend.fix.noCover"),
         // It might be one in a format that can't be copied
         CoverState::Incomplete if report.options.is_empty() => return None,
-        CoverState::Incomplete => format!("The cover is missing in {count} track(s)."),
+        CoverState::Incomplete => msg!("backend.fix.coverMissing", count = count),
         CoverState::Different if count == tracks.len() => {
-            "No track has a cover, but the folder has several images.".to_owned()
+            msg!("backend.fix.severalImages")
         }
-        CoverState::Different => "The tracks have different covers.".to_owned(),
-        CoverState::Playlist => "The tracks have their own covers, like in a playlist.".to_owned(),
+        CoverState::Different => msg!("backend.fix.differentCovers"),
+        CoverState::Playlist => msg!("backend.fix.ownCovers"),
     };
     let mut fix = new_fix(FixKind::Cover, problem);
     fix.can_choose = true;
@@ -795,15 +802,17 @@ fn cover_fix(
             .iter()
             .filter(|t| gets_cover(t, chosen))
             .map(|t| {
-                let before = match &t.cover {
-                    None => MISSING.to_owned(),
-                    Some(cover) => cover
-                        .size
-                        .map_or("unknown image".to_owned(), |(w, h)| format!("{w}×{h}")),
+                let before: Param = match t.cover.as_ref().map(|c| c.size) {
+                    None => MISSING.into(),
+                    Some(None) => msg!("backend.change.unknownImage").into(),
+                    Some(Some((w, h))) => format!("{w}×{h}").into(),
                 };
                 Change {
-                    before: format!("{}: {before}", t.file_name),
-                    after: format!("{}: {after} (chosen cover)", t.file_name),
+                    before: about(&t.file_name, before),
+                    after: about(
+                        &t.file_name,
+                        msg!("backend.change.chosenCover", size = &after),
+                    ),
                 }
             })
             .collect();
@@ -820,10 +829,10 @@ fn check_tag(
     decided: Option<&str>,
     suggestions: Vec<String>,
 ) -> Option<Fix> {
-    let label = if kind == FixKind::Artist {
-        "artist"
+    let tag = if kind == FixKind::Artist {
+        NameTag::Artist
     } else {
-        "album"
+        NameTag::Album
     };
     let decided = decided
         .map(str::trim)
@@ -831,25 +840,40 @@ fn check_tag(
         .map(str::to_owned);
     let missing = values.iter().filter(|v| v.is_none()).count();
 
-    let mut fix = match common_value(values.iter().flatten().map(|v| v.to_string()), label) {
+    let mut fix = match common_value(values.iter().flatten().map(|v| v.to_string()), tag) {
         Ok(Some(_)) if missing == 0 => return None,
         Ok(Some(value)) => {
             let mut fix = new_fix(
                 kind,
-                format!("The {label} is missing in {missing} track(s)."),
+                match tag {
+                    NameTag::Artist => msg!("backend.fix.artistMissing", count = missing),
+                    NameTag::Album => msg!("backend.fix.albumMissing", count = missing),
+                },
             );
             fix.chosen_name = Some(value);
             fix
         }
         Ok(None) => {
-            let mut fix = new_fix(kind, format!("No track has an {label}."));
+            let mut fix = new_fix(
+                kind,
+                match tag {
+                    NameTag::Artist => msg!("backend.fix.noArtist"),
+                    NameTag::Album => msg!("backend.fix.noAlbum"),
+                },
+            );
             fix.can_choose = true;
             fix.names = suggestions;
             fix.chosen_name = decided;
             fix
         }
         Err(conflict) => {
-            let mut fix = new_fix(kind, format!("The tracks have different {label} names."));
+            let mut fix = new_fix(
+                kind,
+                match tag {
+                    NameTag::Artist => msg!("backend.fix.differentArtists"),
+                    NameTag::Album => msg!("backend.fix.differentAlbums"),
+                },
+            );
             fix.can_choose = true;
             fix.names = conflict.conflicting_names;
             fix.chosen_name = decided;
@@ -863,19 +887,23 @@ fn check_tag(
             .zip(values)
             .filter(|(_, value)| **value != Some(chosen))
             .map(|(track, value)| Change {
-                before: format!("{}: {}", track.file_name, value.unwrap_or(MISSING)),
-                after: format!("{}: {chosen}", track.file_name),
+                before: about(&track.file_name, value.unwrap_or(MISSING)),
+                after: about(&track.file_name, chosen),
             })
             .collect();
     }
     Some(fix)
 }
 
-fn name_fix(kind: FixKind, problem: &str, changes: Vec<Change>) -> Option<Fix> {
+fn name_fix(
+    kind: FixKind,
+    problem: impl Fn(usize) -> Message,
+    changes: Vec<Change>,
+) -> Option<Fix> {
     if changes.is_empty() {
         return None;
     }
-    let mut fix = new_fix(kind, format!("{} {problem}", changes.len()));
+    let mut fix = new_fix(kind, problem(changes.len()));
     fix.changes = changes;
     Some(fix)
 }
@@ -968,28 +996,33 @@ fn check_numbers(
     let from_tags = complete(tracks.iter().map(|t| t.tag_number));
     let from_names = complete(tracks.iter().map(|t| t.file_number));
 
-    let mut fix = new_fix(FixKind::Numbers, String::new());
+    let mut problem = None;
+    // Replaced by `problem` once that is known
+    let mut fix = new_fix(FixKind::Numbers, msg!("backend.fix.wrongOrder"));
     let source = match (&from_tags, &from_names) {
         (Some(tags), Some(names)) if tags != names => {
-            fix.problem = "The numbers in the tags and in the file names disagree.".to_owned();
+            problem = Some(msg!("backend.fix.numbersDisagree"));
             fix.can_choose = true;
             fix.number_sources = vec![NumberSource::Tags, NumberSource::FileNames];
             decided.filter(|d| fix.number_sources.contains(d))
         }
         (Some(_), _) => Some(NumberSource::Tags),
         (None, Some(_)) => {
-            fix.problem = "The numbers in the tags are missing or used twice.".to_owned();
+            problem = Some(msg!("backend.fix.numbersIncomplete"));
             Some(NumberSource::FileNames)
         }
         (None, None) => {
-            fix.problem =
-                "Neither the tags nor the file names have a complete numbering.".to_owned();
+            problem = Some(msg!("backend.fix.noNumbers"));
             fix.can_choose = true;
             fix.number_sources = vec![NumberSource::Alphabetical];
             decided.filter(|d| fix.number_sources.contains(d))
         }
     };
     fix.chosen_number_source = source;
+    let has_problem = problem.is_some();
+    if let Some(problem) = problem {
+        fix.problem = problem;
+    }
     let Some(source) = source else {
         fix.needs_choice = true;
         return Some((fix, None));
@@ -1018,12 +1051,8 @@ fn check_numbers(
             .map(|i| numbered_name(numbers[i] as usize, &full_name("", &names[i], &tracks[i])))
             .collect()
     };
-    if fix.problem.is_empty() {
-        fix.problem = if is_sorted {
-            "The file names don't start with numbers like T001-.".to_owned()
-        } else {
-            "Sorting by file name gives the wrong order.".to_owned()
-        };
+    if !has_problem && is_sorted {
+        fix.problem = msg!("backend.fix.otherNumberForm");
     }
 
     fix.changes = (0..count)
@@ -1033,8 +1062,8 @@ fn check_numbers(
                 .tag_number
                 .map_or(MISSING.to_owned(), |n| n.to_string());
             Change {
-                before: format!("{old} · {}", current[i]),
-                after: format!("{} · {}", numbers[i], file_names[i]),
+                before: format!("{old} · {}", current[i]).into(),
+                after: format!("{} · {}", numbers[i], file_names[i]).into(),
             }
         })
         .collect();
@@ -1163,7 +1192,7 @@ mod tests {
             measured_gain: Some(measure()),
             ..Default::default()
         };
-        let problem = Some("No song has album volume tags (ReplayGain).".to_owned());
+        let problem = Some(msg!("backend.fix.noAlbumGain"));
         let all = vec![Some(gain); 2];
         assert_eq!(volume(&decisions), (true, problem, all, false));
         decisions.skipped = vec![FixKind::Volume];
@@ -1180,7 +1209,7 @@ mod tests {
             measured_gain: Some(measure()),
             ..Default::default()
         };
-        let problem = Some("1 song(s) have no album volume tags (ReplayGain).".to_owned());
+        let problem = Some(msg!("backend.fix.albumGainMissing", count = 1usize));
         assert_eq!(
             volume(&decisions),
             (true, problem, vec![None, Some(gain)], false)
@@ -1204,7 +1233,7 @@ mod tests {
             measured_gain: Some(measure()),
             ..Default::default()
         };
-        let problem = Some("The songs have different album volume tags.".to_owned());
+        let problem = Some(msg!("backend.fix.albumGainDiffers"));
         assert_eq!(
             volume(&decisions),
             (true, problem, vec![None, Some(gain)], false)
@@ -1261,16 +1290,14 @@ mod tests {
 
         let repair = check(&decisions, true);
         let fix = &repair.report.fixes[0];
-        assert_eq!(fix.problem, "No song has track volume tags.");
+        assert_eq!(fix.problem, msg!("backend.fix.noTrackGain"));
+        let gains_of_one = |track: &str| {
+            let gains = msg!("backend.change.gains", album = "-6.52 dB", track = track);
+            about("01. One.mp3", gains)
+        };
         assert_eq!(
-            (
-                fix.changes[0].before.as_str(),
-                fix.changes[0].after.as_str()
-            ),
-            (
-                "01. One.mp3: album -6.52 dB, track –",
-                "01. One.mp3: album -6.52 dB, track -5.00 dB"
-            )
+            (fix.changes[0].before.clone(), fix.changes[0].after.clone()),
+            (gains_of_one("–"), gains_of_one("-5.00 dB"))
         );
         let tags: Vec<_> = repair
             .tracks
@@ -1384,12 +1411,15 @@ mod tests {
             .iter()
             .find(|f| f.kind == FixKind::Tags)
             .unwrap();
-        assert_eq!(fix.problem, "1 song(s) have tags that your rules remove.");
+        assert_eq!(fix.problem, msg!("backend.fix.tags", count = 1usize));
         assert_eq!(
             fix.changes[0].before,
-            "01. One.mp3: COMM “https://www.youtube.com/watch?v=1”"
+            about("01. One.mp3", "COMM “https://www.youtube.com/watch?v=1”")
         );
-        assert_eq!(fix.changes[0].after, "01. One.mp3: removed");
+        assert_eq!(
+            fix.changes[0].after,
+            about("01. One.mp3", msg!("backend.change.removed"))
+        );
         let removed: Vec<usize> = repair.tracks.iter().map(|t| t.tags.remove.len()).collect();
         assert_eq!(removed, [1, 0]);
 
@@ -1437,17 +1467,26 @@ mod tests {
             .iter()
             .find(|f| f.kind == FixKind::Genres)
             .unwrap();
-        assert_eq!(fix.problem, "Found online: jazz, cool jazz.");
-        let lines: Vec<(&str, &str)> = fix
+        assert_eq!(
+            fix.problem,
+            msg!("backend.fix.genres", genres = "jazz, cool jazz")
+        );
+        let lines: Vec<(Param, Param)> = fix
             .changes
             .iter()
-            .map(|c| (c.before.as_str(), c.after.as_str()))
+            .map(|c| (c.before.clone(), c.after.clone()))
             .collect();
         assert_eq!(
             lines,
             [
-                ("01. One.mp3: Music", "01. One.mp3: jazz; cool jazz"),
-                ("02. Two.mp3: –", "02. Two.mp3: jazz; cool jazz"),
+                (
+                    about("01. One.mp3", "Music"),
+                    about("01. One.mp3", "jazz; cool jazz")
+                ),
+                (
+                    about("02. Two.mp3", "–"),
+                    about("02. Two.mp3", "jazz; cool jazz")
+                ),
             ]
         );
 

@@ -6,6 +6,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::{message::Message, msg};
+
 pub type ErrorType = Box<dyn std::error::Error>;
 
 /// Enough to be sure if all of them are on the same studio album and on no other one.
@@ -17,9 +19,22 @@ const MAX_TRACKS_TO_SEARCH: usize = 5;
 #[derive(Debug)]
 pub enum LookupError {
     /// The search worked, but there is no clear result
-    NoMatch(String),
+    NoMatch(Message),
     /// The catalog could not be asked
-    Catalog(String),
+    Catalog(Message),
+}
+
+impl LookupError {
+    /// For the errors of catalogs.
+    pub(crate) fn catalog(error: ErrorType) -> Self {
+        Self::Catalog(Message::from_error(error))
+    }
+
+    pub fn into_message(self) -> Message {
+        match self {
+            Self::NoMatch(message) | Self::Catalog(message) => message,
+        }
+    }
 }
 
 impl std::error::Error for LookupError {}
@@ -27,7 +42,7 @@ impl std::error::Error for LookupError {}
 impl std::fmt::Display for LookupError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LookupError::NoMatch(message) | LookupError::Catalog(message) => f.write_str(message),
+            LookupError::NoMatch(message) | LookupError::Catalog(message) => message.fmt(f),
         }
     }
 }
@@ -88,8 +103,7 @@ pub fn find_album(
 ) -> Result<String, LookupError> {
     let searched = pick_tracks_to_search(tracks);
     if searched.is_empty() {
-        let message = "there are no track titles to search with";
-        return Err(LookupError::NoMatch(message.to_owned()));
+        return Err(LookupError::NoMatch(msg!("backend.reason.noTitles")));
     }
 
     let mut candidates: BTreeMap<String, Candidate> = BTreeMap::new();
@@ -98,7 +112,7 @@ pub fn find_album(
         let wanted_title = normalize(&track.title);
         let appearances = catalog
             .find_appearances(track)
-            .map_err(|e| LookupError::Catalog(e.to_string()))?;
+            .map_err(LookupError::catalog)?;
         for found in appearances {
             if normalize(&found.track_title) != wanted_title {
                 continue;
@@ -141,13 +155,14 @@ fn pick_album(candidates: Vec<Candidate>, searched: usize) -> Result<String, Loo
         .iter()
         .map(Candidate::rank)
         .max()
-        .ok_or_else(|| LookupError::NoMatch("none of the tracks were found".to_owned()))?;
+        .ok_or_else(|| LookupError::NoMatch(msg!("backend.reason.noTrackFound")))?;
 
     let matched = best_rank.0;
     if matched * 2 <= searched {
-        return Err(LookupError::NoMatch(format!(
-            "the tracks don't seem to be from the same album, \
-             the best match has only {matched} of the {searched} searched tracks"
+        return Err(LookupError::NoMatch(msg!(
+            "backend.reason.differentAlbums",
+            matched = matched,
+            searched = searched
         )));
     }
 
@@ -158,8 +173,12 @@ fn pick_album(candidates: Vec<Candidate>, searched: usize) -> Result<String, Loo
         .map(|c| c.title.as_str())
         .collect();
     if best_titles.len() > 1 {
-        let message = format!("several albums match equally well: {best_titles:?}");
-        return Err(LookupError::NoMatch(message));
+        let titles: Vec<String> = best_titles.iter().map(|t| format!("“{t}”")).collect();
+        let titles = titles.join(", ");
+        return Err(LookupError::NoMatch(msg!(
+            "backend.reason.severalAlbums",
+            titles = titles
+        )));
     }
     Ok(best_titles
         .into_iter()

@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { Trans, useTranslation } from "react-i18next";
+import { translate, type Text } from "../i18n/message.ts";
 import type { GlobalSettings } from "../types/musicVarnisher.ts";
 import { CopyablePath } from "./CopyablePath";
 import { InfoButton } from "./InfoButton";
@@ -11,7 +13,7 @@ export interface GlobalSettingsSectionProps {
   albumCacheFile: string;
   officialVideosFile: string;
   highlightDestination?: boolean;
-  globalPrompt?: string | null;
+  globalPrompt?: Text | null;
   onTogglePlugin: (pluginName: string) => void;
   onPickDestination: () => void;
 }
@@ -26,6 +28,7 @@ export function GlobalSettingsSection({
   onTogglePlugin,
   onPickDestination,
 }: GlobalSettingsSectionProps) {
+  const { t } = useTranslation();
   const [isConfigInfoOpen, setIsConfigInfoOpen] = useState<boolean>(false);
 
   function isPluginEnabled(name: string, fallback = false): boolean {
@@ -36,50 +39,53 @@ export function GlobalSettingsSection({
     <section className={styles.section} aria-labelledby="global-settings-heading">
       <div className={styles.headingRow}>
         <h2 id="global-settings-heading" className={styles.sectionHeading}>
-          Global Settings
+          {t("options.title")}
         </h2>
         <InfoButton
-          label="Where settings are saved"
+          label={t("options.whereSaved")}
           onClick={() => setIsConfigInfoOpen(true)}
         />
       </div>
 
       <Modal
-        title="Saved settings"
+        title={t("options.savedTitle")}
         isOpen={isConfigInfoOpen}
         onClose={() => setIsConfigInfoOpen(false)}
       >
         <p>
-          The global settings, the noise words and the folders you selected are
-          remembered in this file:
+          {t("options.savedIntro")}
         </p>
-        <CopyablePath path={configPath} name="settings file" />
+        <CopyablePath path={configPath} copyLabel={t("options.copySettingsPath")} />
         <p className={styles.modalNote}>
-          Albums that were looked up online are remembered here. The location can
-          be changed in the file above (<em>albumCacheFile</em>), and the cache can
-          be deleted at any time:
+          <Trans
+            t={t}
+            i18nKey="options.cacheNote"
+            components={{ em: <em /> }}
+          />
         </p>
-        <CopyablePath path={albumCacheFile} name="album cache" />
+        <CopyablePath path={albumCacheFile} copyLabel={t("options.copyCachePath")} />
         <p className={styles.modalNote}>
-          Tracks that were official videos before their names were cleaned are
-          listed here, in case you want to replace them with the audio version (
-          <em>officialVideosFile</em>):
+          <Trans
+            t={t}
+            i18nKey="options.videosNote"
+            components={{ em: <em /> }}
+          />
         </p>
         <CopyablePath
           path={officialVideosFile}
-          name="list of official videos"
+          copyLabel={t("options.copyVideosPath")}
         />
       </Modal>
 
       {globalPrompt && (
         <div role="status">
-          <p>{globalPrompt}</p>
+          <p>{translate(t, globalPrompt)}</p>
         </div>
       )}
 
       <div className={styles.settingsGroup}>
         <div className={styles.subGroup}>
-          <h3 className={styles.subHeading}>Actions Enabled</h3>
+          <h3 className={styles.subHeading}>{t("options.actions")}</h3>
 
           <div className={styles.actionList}>
             <label className={styles.checkboxLabel}>
@@ -88,7 +94,7 @@ export function GlobalSettingsSection({
                 checked={isPluginEnabled("album_tagging", true)}
                 onChange={() => onTogglePlugin("album_tagging")}
               />
-              <span>Album Tagging</span>
+              <span>{t("options.albumTagging")}</span>
             </label>
 
             <div className={`${styles.actionWithNote} ${styles.nestedAction}`}>
@@ -99,11 +105,10 @@ export function GlobalSettingsSection({
                   disabled={!isPluginEnabled("album_tagging", true)}
                   onChange={() => onTogglePlugin("album_lookup")}
                 />
-                <span>Look up missing albums online</span>
+                <span>{t("options.albumLookup")}</span>
               </label>
               <span className={styles.helperNote}>
-                (sends track titles and artists to MusicBrainz, in the
-                background, a few seconds per album)
+                {t("options.albumLookupNote")}
               </span>
             </div>
 
@@ -113,7 +118,7 @@ export function GlobalSettingsSection({
                 checked={isPluginEnabled("track_sorting", true)}
                 onChange={() => onTogglePlugin("track_sorting")}
               />
-              <span>Track Sorting</span>
+              <span>{t("options.trackSorting")}</span>
             </label>
 
             <div className={styles.actionWithNote}>
@@ -123,11 +128,10 @@ export function GlobalSettingsSection({
                   checked={isPluginEnabled("volume_normalisation", false)}
                   onChange={() => onTogglePlugin("volume_normalisation")}
                 />
-                <span>Even out volume (ReplayGain)</span>
+                <span>{t("options.volume")}</span>
               </label>
               <span className={styles.helperNote}>
-                (adds album volume tags that players like foobar2000, mpv, VLC
-                and Strawberry use; the audio is not changed)
+                {t("options.volumeNote")}
               </span>
             </div>
 
@@ -139,11 +143,10 @@ export function GlobalSettingsSection({
                   disabled={!isPluginEnabled("volume_normalisation", false)}
                   onChange={() => onTogglePlugin("track_volume")}
                 />
-                <span>Also add track volume tags</span>
+                <span>{t("options.trackVolume")}</span>
               </label>
               <span className={styles.helperNote}>
-                (for the player&apos;s track mode, which makes every song
-                equally loud; album mode keeps quiet songs quiet)
+                {t("options.trackVolumeNote")}
               </span>
             </div>
 
@@ -154,10 +157,10 @@ export function GlobalSettingsSection({
                   checked={isPluginEnabled("cover_art", true)}
                   onChange={() => onTogglePlugin("cover_art")}
                 />
-                <span>Cover art handling</span>
+                <span>{t("options.coverArt")}</span>
               </label>
               <span className={styles.helperNote}>
-                (all tracks of an album get the same cover)
+                {t("options.coverArtNote")}
               </span>
             </div>
 
@@ -169,10 +172,10 @@ export function GlobalSettingsSection({
                   disabled={!isPluginEnabled("cover_art", true)}
                   onChange={() => onTogglePlugin("cover_lookup")}
                 />
-                <span>Download missing covers</span>
+                <span>{t("options.coverLookup")}</span>
               </label>
               <span className={styles.helperNote}>
-                (sends artist and album names to MusicBrainz, in the background)
+                {t("options.coverLookupNote")}
               </span>
             </div>
 
@@ -183,11 +186,10 @@ export function GlobalSettingsSection({
                   checked={isPluginEnabled("lyrics_lookup", false)}
                   onChange={() => onTogglePlugin("lyrics_lookup")}
                 />
-                <span>Download missing lyrics</span>
+                <span>{t("options.lyricsLookup")}</span>
               </label>
               <span className={styles.helperNote}>
-                (sends artist, title, album and length of songs to LRCLIB, in
-                the background)
+                {t("options.lyricsLookupNote")}
               </span>
             </div>
 
@@ -198,19 +200,17 @@ export function GlobalSettingsSection({
                   checked={isPluginEnabled("genre_lookup", false)}
                   onChange={() => onTogglePlugin("genre_lookup")}
                 />
-                <span>Download genres of albums</span>
+                <span>{t("options.genreLookup")}</span>
               </label>
               <span className={styles.helperNote}>
-                (sends artist and album names to MusicBrainz, in the
-                background; replaces the genres of the songs; not for
-                playlists)
+                {t("options.genreLookupNote")}
               </span>
             </div>
           </div>
         </div>
 
         <div className={styles.otherSettingsBlock}>
-          <h3 className={styles.otherSettingsHeading}>Other settings</h3>
+          <h3 className={styles.otherSettingsHeading}>{t("options.other")}</h3>
 
           <div
             className={styles.fieldRow}
@@ -221,7 +221,7 @@ export function GlobalSettingsSection({
               className={styles.selectFolderBtn}
               onClick={onPickDestination}
             >
-              Select destination folder
+              {t("library.selectDestination")}
             </button>
             <span>{global.destinationFolder}</span>
           </div>

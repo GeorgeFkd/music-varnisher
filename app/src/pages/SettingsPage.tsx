@@ -1,6 +1,8 @@
+import { Trans, useTranslation } from "react-i18next";
 import type { MusicVarnisher } from "../hooks/useMusicVarnisher";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { GenreVotesSetting } from "../components/GenreVotesSetting";
+import { LanguageSetting } from "../components/LanguageSetting";
 import { TagRulesSetting } from "../components/TagRulesSetting";
 import { WordListSetting } from "../components/WordListSetting";
 
@@ -9,19 +11,21 @@ export interface SettingsPageProps {
 }
 
 export function SettingsPage({ mv }: SettingsPageProps) {
+  const { t } = useTranslation();
   return (
     <>
       <ErrorMessage message={mv.errorMessage} />
 
+      <LanguageSetting language={mv.language} onChange={mv.setLanguage} />
+
       <WordListSetting
-        title="Noise words"
+        title={t("settings.words.title")}
         description={
-          <>
-            Removed from track titles and file names. Brackets containing one
-            are removed completely, so <em>video</em> turns{" "}
-            <em>Song (Official Video 2005)</em> into <em>Song</em>. Changes
-            apply the next time you click Calculate Changes.
-          </>
+          <Trans
+            t={t}
+            i18nKey="settings.words.description"
+            components={{ em: <em /> }}
+          />
         }
         words={mv.global.noiseWords}
         defaultWords={mv.defaultNoiseWords}

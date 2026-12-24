@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import { useMusicVarnisher } from "./hooks/useMusicVarnisher";
 import { LibraryPage } from "./pages/LibraryPage";
 import { RepairPage } from "./pages/RepairPage";
@@ -7,23 +8,20 @@ import styles from "./App.module.css";
 
 type Page = "library" | "repair" | "settings";
 
-const PAGES: { id: Page; label: string }[] = [
-  { id: "library", label: "Library" },
-  { id: "repair", label: "Repair" },
-  { id: "settings", label: "Settings" },
-];
+const PAGES: Page[] = ["library", "repair", "settings"];
 
 export function App() {
   const [page, setPage] = useState<Page>("library");
   const mv = useMusicVarnisher();
+  const { t } = useTranslation();
 
   return (
     <div className={styles.page}>
       <main className={styles.card}>
         <header className={styles.header}>
           <h1 className={styles.title}>Music Varnisher</h1>
-          <nav className={styles.nav} aria-label="Pages">
-            {PAGES.map(({ id, label }) => (
+          <nav className={styles.nav} aria-label={t("nav.pages")}>
+            {PAGES.map((id) => (
               <button
                 key={id}
                 type="button"
@@ -31,7 +29,7 @@ export function App() {
                 aria-current={page === id ? "page" : undefined}
                 onClick={() => setPage(id)}
               >
-                {label}
+                {t(`nav.${id}`)}
               </button>
             ))}
           </nav>

@@ -1,3 +1,5 @@
+import type { Message, Text } from "../i18n/message.ts";
+
 export interface ScannedFolder {
   id: string;
   name: string;
@@ -49,13 +51,15 @@ export interface AppConfig {
   repairInPlace: boolean;
   albumCacheFile: string;
   officialVideosFile: string;
+  /** As in the names of the files in `locales`, empty for the one of the system */
+  language: string;
   global: GlobalSettings;
 }
 
 export interface LoadedConfig {
   path: string;
   config: AppConfig | null;
-  error: string | null;
+  error: Message | null;
   defaultNoiseWords: string[];
   albumCacheFile: string;
   officialVideosFile: string;
@@ -64,7 +68,7 @@ export interface LoadedConfig {
 export interface ExecuteProgress {
   current: number;
   total: number;
-  message: string;
+  message: Message;
 }
 
 export type FolderKind = "album" | "playlist";
@@ -106,7 +110,7 @@ export interface CoverReport {
   chosen: CoverRef | null;
   isKept: boolean;
   needsChoice: boolean;
-  problem: string | null;
+  problem: Message | null;
 }
 
 export interface GenreLookup {
@@ -114,13 +118,13 @@ export interface GenreLookup {
   genres: string[];
   /** The album had none with enough votes */
   fromArtist: boolean;
-  message: string | null;
+  message: Message | null;
   serviceFailed: boolean;
 }
 
 export interface CoverLookup {
   cover: CoverOption | null;
-  message: string | null;
+  message: Message | null;
   serviceFailed: boolean;
 }
 
@@ -141,7 +145,7 @@ export interface LyricsQuery {
 
 export interface LyricsLookup {
   found: Record<string, LyricsRef>;
-  message: string;
+  message: Message;
   serviceFailed: boolean;
 }
 
@@ -183,7 +187,7 @@ export interface RepairDecisions {
 
 export interface Fix {
   kind: FixKind;
-  problem: string;
+  problem: Message;
   canChoose: boolean;
   needsChoice: boolean;
   enabled: boolean;
@@ -192,7 +196,7 @@ export interface Fix {
   numberSources: NumberSource[];
   chosenNumberSource: NumberSource | null;
   cover: CoverReport | null;
-  changes: { before: string; after: string }[];
+  changes: { before: Text; after: Text }[];
 }
 
 export interface FolderReport {
@@ -204,16 +208,16 @@ export interface FolderReport {
   coverSearch: { artist: string; album: string } | null;
   lyricsQueries: LyricsQuery[];
   needsVolume: boolean;
-  volumeProblem: string | null;
+  volumeProblem: Message | null;
   unreadable: string[];
   fixes: Fix[];
 }
 
 export interface AlbumLookup {
   album: string | null;
-  message: string | null;
+  message: Message | null;
   serviceFailed: boolean;
-  cacheProblem: string | null;
+  cacheProblem: Message | null;
 }
 
 export interface LibraryCheck {
@@ -237,7 +241,7 @@ export interface InPlaceResult {
   unrepairedFolders: string[];
   changedFiles: number;
   officialVideos: number;
-  error: string | null;
+  error: Message | null;
 }
 
 export interface FolderOverride {
@@ -260,7 +264,7 @@ export interface PlannedTrack {
   targetName: string;
   included: boolean;
   needsReview: boolean;
-  reviewPrompt: string | null;
+  reviewPrompt: Message | null;
   lyricsState: LyricsState;
   lyrics: LyricsRef | null;
 }
@@ -277,9 +281,9 @@ export interface PlannedSubfolder {
   artist: string;
   effectiveDestination: string;
   needsReview: boolean;
-  prompt: string | null;
+  prompt: Message | null;
   tracks: PlannedTrack[];
-  warnings: string[];
+  warnings: Message[];
   conflicts: TagConflict[];
   needsLookup: boolean;
   cover: CoverReport | null;
@@ -294,7 +298,7 @@ export interface PlannedSubfolder {
 
 export interface Plan {
   sourceFolder: string;
-  globalPrompt: string | null;
+  globalPrompt: Message | null;
   highlightDestination: boolean;
   subfolders: Record<string, PlannedSubfolder>;
 }

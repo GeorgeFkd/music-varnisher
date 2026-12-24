@@ -12,7 +12,12 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{actions::name_shortener::is_official_video, paths::write_atomically};
+use crate::{
+    actions::name_shortener::is_official_video,
+    message::{Message, raw},
+    msg,
+    paths::write_atomically,
+};
 
 /// Held while reading and writing the file.
 static FILE_LOCK: Mutex<()> = Mutex::new(());
@@ -53,23 +58,23 @@ pub fn update_video_list(
     list_file: &Path,
     added: Vec<OfficialVideo>,
     renamed: &HashMap<PathBuf, PathBuf>,
-) -> Result<(), String> {
+) -> Result<(), Message> {
     if added.is_empty() && renamed.is_empty() {
         return Ok(());
     }
     if !list_file.is_absolute() {
-        return Err(format!(
-            "The list of official videos needs a complete path: {list_file:?}"
-        ));
+        return Err(msg!("backend.videos.needsCompletePath", path = list_file));
     }
     let _guard = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = match fs::read_to_string(list_file) {
         Ok(text) => serde_json::from_str(&text)
-            .map_err(|e| format!("The list of official videos {list_file:?} is not valid: {e}"))?,
+            .map_err(|e| msg!("backend.videos.invalid", path = list_file, reason = raw(e)))?,
         Err(e) if e.kind() == ErrorKind::NotFound => VideoList::default(),
         Err(e) => {
-            return Err(format!(
-                "Cannot read the list of official videos {list_file:?}: {e}"
+            return Err(msg!(
+                "backend.videos.cannotRead",
+                path = list_file,
+                reason = raw(e)
             ));
         }
     };
@@ -90,7 +95,13 @@ pub fn update_video_list(
     serde_json::to_string_pretty(&list)
         .map_err(std::io::Error::from)
         .and_then(|text| write_atomically(list_file, &text))
-        .map_err(|e| format!("Cannot save the list of official videos {list_file:?}: {e}"))
+        .map_err(|e| {
+            msg!(
+                "backend.videos.cannotSave",
+                path = list_file,
+                reason = raw(e)
+            )
+        })
 }
 
 #[cfg(test)]

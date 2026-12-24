@@ -10,13 +10,23 @@ use crate::{
         },
         musicbrainz::MusicBrainz,
     },
+    message::Message,
+    msg,
     paths::get_only_audio_files,
 };
+
+/// The tags that all songs of an album share. Each has its own messages, as other languages
+/// can't just put the name of the tag into a sentence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NameTag {
+    Album,
+    Artist,
+}
 
 /// Why no single value could be chosen for a tag.
 #[derive(Debug)]
 pub(crate) struct Unresolved {
-    message: String,
+    message: Message,
     /// The values to choose from, empty unless the files disagree.
     pub(crate) conflicting_names: Vec<String>,
 }
@@ -25,12 +35,12 @@ impl std::error::Error for Unresolved {}
 
 impl std::fmt::Display for Unresolved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
+        self.message.fmt(f)
     }
 }
 
-impl From<String> for Unresolved {
-    fn from(message: String) -> Self {
+impl From<Message> for Unresolved {
+    fn from(message: Message) -> Self {
         Unresolved {
             message,
             conflicting_names: Vec::new(),
@@ -46,18 +56,18 @@ pub struct ArtistTagger;
 fn find_common_tag(
     files: &[DirEntry],
     get: impl Fn(&Path) -> Result<String, ErrorType>,
-    label: &str,
+    tag: NameTag,
 ) -> Result<Option<String>, Unresolved> {
     common_value(
         files.iter().filter_map(|entry| get(&entry.path()).ok()),
-        label,
+        tag,
     )
 }
 
 /// The same as `find_common_tag`, for values that were already read.
 pub(crate) fn common_value(
     values: impl Iterator<Item = String>,
-    label: &str,
+    tag: NameTag,
 ) -> Result<Option<String>, Unresolved> {
     let values: BTreeSet<String> = values.filter(|value| !value.trim().is_empty()).collect();
 
@@ -65,7 +75,10 @@ pub(crate) fn common_value(
         // A tag with multiple values has them separated with a null character
         let names: Vec<String> = values.iter().map(|v| v.replace('\0', " / ")).collect();
         return Err(Unresolved {
-            message: format!("Conflicting {label} names: {}", names.join(", ")),
+            message: match tag {
+                NameTag::Album => msg!("backend.warning.albumConflict", names = names.join(", ")),
+                NameTag::Artist => msg!("backend.warning.artistConflict", names = names.join(", ")),
+            },
             conflicting_names: names,
         });
     }
@@ -73,11 +86,11 @@ pub(crate) fn common_value(
 }
 
 fn find_common_album_locally(files: &[DirEntry]) -> Result<Option<String>, Unresolved> {
-    find_common_tag(files, get_id3_album_name_from, "album")
+    find_common_tag(files, get_id3_album_name_from, NameTag::Album)
 }
 
 fn find_common_artist(files: &[DirEntry]) -> Result<Option<String>, Unresolved> {
-    find_common_tag(files, get_artist_from, "artist")
+    find_common_tag(files, get_artist_from, NameTag::Artist)
 }
 
 /// Writes the same value into every file, stopping at the first failure.
@@ -113,10 +126,14 @@ pub fn get_track_queries(files: &[DirEntry]) -> Vec<TrackQuery> {
 fn lookup_album_from_tracks(
     files: &[DirEntry],
     catalog: &dyn MusicCatalog,
-) -> Result<String, String> {
+) -> Result<String, Message> {
     let tracks = get_track_queries(files);
-    find_album(catalog, &tracks, files.len())
-        .map_err(|e| format!("No album tag in any file and lookup failed: {e}"))
+    find_album(catalog, &tracks, files.len()).map_err(|e| {
+        msg!(
+            "backend.warning.albumLookupFailed",
+            reason = e.into_message()
+        )
+    })
 }
 
 /// Without a catalog only the tags of the files are used.
@@ -127,12 +144,12 @@ fn resolve_album(
     match (find_common_album_locally(files)?, catalog) {
         (Some(album), _) => Ok(album),
         (None, Some(catalog)) => Ok(lookup_album_from_tracks(files, catalog)?),
-        (None, None) => Err("No album tag found in any file.".to_owned().into()),
+        (None, None) => Err(msg!("backend.warning.noAlbumTag").into()),
     }
 }
 
 fn resolve_artist(files: &[DirEntry]) -> Result<String, Unresolved> {
-    find_common_artist(files)?.ok_or_else(|| "No artist tag found in any file.".to_owned().into())
+    find_common_artist(files)?.ok_or_else(|| msg!("backend.warning.noArtistTag").into())
 }
 
 fn tag_album_in(dir: &Path, catalog: &dyn MusicCatalog) -> ResultType {
@@ -199,14 +216,14 @@ impl DirAction for ArtistTagger {
 
 pub struct AlbumPlanResult {
     pub album: Option<String>,
-    pub warning: Option<String>,
+    pub warning: Option<Message>,
     /// The different names found in the tags, if that is why none was chosen.
     pub conflicting_names: Vec<String>,
 }
 
 pub struct ArtistPlanResult {
     pub artist: Option<String>,
-    pub warning: Option<String>,
+    pub warning: Option<Message>,
     /// The different names found in the tags, if that is why none was chosen.
     pub conflicting_names: Vec<String>,
 }
@@ -496,8 +513,11 @@ mod tests {
         );
         let plan = ArtistTagger::plan(&get_only_audio_files(&tmp));
         assert_eq!(
-            plan.warning.as_deref(),
-            Some("Conflicting artist names: Artist A, Artist B")
+            plan.warning,
+            Some(msg!(
+                "backend.warning.artistConflict",
+                names = "Artist A, Artist B"
+            ))
         );
         assert_eq!(plan.conflicting_names, ["Artist A", "Artist B"]);
         fs::remove_dir_all(&tmp).unwrap();

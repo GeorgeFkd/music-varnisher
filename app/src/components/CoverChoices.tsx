@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import type { TFunction } from "i18next";
+import { useTranslation } from "react-i18next";
 import { open } from "@tauri-apps/plugin-dialog";
 import { inspectImage } from "../api/musicVarnisher.ts";
 import type {
@@ -6,6 +8,7 @@ import type {
   CoverOption,
   CoverReport,
 } from "../types/musicVarnisher.ts";
+import { errorText, translate, type Text } from "../i18n/message.ts";
 import { useCoverUrl } from "../hooks/useCoverUrl";
 import { CoverZoom } from "./CoverZoom";
 import styles from "./CoverChoices.module.css";
@@ -19,21 +22,12 @@ export interface CoverChoicesProps {
   onChoose: (choice: CoverChoice, option: CoverOption | null) => void;
 }
 
-const HINTS: Record<CoverReport["state"], string> = {
-  same: "",
-  incomplete: "Tracks without a cover get the selected one:",
-  different: "All tracks get the selected cover, click another one to change it:",
-  playlist:
-    "Every track has its own cover, so this looks like a playlist. Click one to use it for all tracks, choose an image of your own, or keep them as they are.",
-  missing: "There is no cover in the tracks or the folder.",
-};
-
-function labelOf({ source, trackCount }: CoverOption): string {
+function labelOf(t: TFunction, { source, trackCount }: CoverOption): string {
   if (source.kind === "track") {
-    return trackCount === 1 ? source.file : `${trackCount} tracks`;
+    return trackCount === 1 ? source.file : t("cover.tracks", { count: trackCount });
   }
   if (source.kind === "folder") return source.file;
-  if (source.kind === "download") return "Found online";
+  if (source.kind === "download") return t("cover.foundOnline");
   return source.path.split(/[/\\]/).pop() ?? "";
 }
 
@@ -43,12 +37,12 @@ function isAnimatable(file: string): boolean {
 }
 
 /** Where an image comes from, if it isn't inside of the tracks. */
-function originOf({ source }: CoverOption): string | null {
+function originOf(t: TFunction, { source }: CoverOption): string | null {
   if (source.kind === "download") return "Cover Art Archive";
   if (source.kind !== "folder") return null;
   return isAnimatable(source.file)
-    ? "From the folder, first frame"
-    : "From the folder";
+    ? t("cover.fromFolderFirstFrame")
+    : t("cover.fromFolder");
 }
 
 /** Previews of the covers a folder could get. */
@@ -59,7 +53,8 @@ export function CoverChoices({
   disabled = false,
   onChoose,
 }: CoverChoicesProps) {
-  const [error, setError] = useState<string | null>(null);
+  const { t } = useTranslation();
+  const [error, setError] = useState<Text | null>(null);
   const [zoomed, setZoomed] = useState<CoverOption | null>(null);
 
   function choose(option: CoverOption) {
@@ -72,17 +67,17 @@ export function CoverChoices({
     setError(null);
     try {
       const path = await open({
-        title: "Choose a cover image",
+        title: t("cover.chooseTitle"),
         filters: [
           {
-            name: "Images",
+            name: t("cover.images"),
             extensions: ["jpg", "jpeg", "png", "gif", "webp", "bmp"],
           },
         ],
       });
       if (typeof path === "string" && path) choose(await inspectImage(path));
     } catch (err) {
-      setError(String(err));
+      setError(errorText(err));
     }
   }
 
@@ -90,15 +85,15 @@ export function CoverChoices({
     <div
       className={`${styles.box} ${report.needsChoice ? styles.needsChoice : ""}`}
     >
-      <p>{HINTS[report.state]}</p>
+      {report.state !== "same" && <p>{t(`cover.hint.${report.state}`)}</p>}
       {report.problem && (
         <p className={styles.error} role="alert">
-          The chosen image can&apos;t be used: {report.problem}.
+          {t("cover.problem", { reason: translate(t, report.problem) })}
         </p>
       )}
       {error && (
         <p className={styles.error} role="alert">
-          {error}
+          {translate(t, error)}
         </p>
       )}
       {report.options.length > 0 && (
@@ -121,11 +116,11 @@ export function CoverChoices({
                 folder={folder}
                 option={option}
               />
-              {originOf(option) && (
-                <span className={styles.origin}>{originOf(option)}</span>
+              {originOf(t, option) && (
+                <span className={styles.origin}>{originOf(t, option)}</span>
               )}
-              <span className={styles.label} title={labelOf(option)}>
-                {labelOf(option)}
+              <span className={styles.label} title={labelOf(t, option)}>
+                {labelOf(t, option)}
               </span>
               <span className={styles.size}>
                 {option.width}×{option.height}
@@ -145,7 +140,7 @@ export function CoverChoices({
           disabled={disabled}
           onClick={() => void pickImage()}
         >
-          Choose an image…
+          {t("cover.choose")}
         </button>
         {report.state !== "missing" || report.options.length > 0 ? (
           <button
@@ -158,11 +153,11 @@ export function CoverChoices({
               onChoose({ kind: "keep" }, null);
             }}
           >
-            Keep as they are
+            {t("cover.keep")}
           </button>
         ) : null}
         {report.options.length > 0 && (
-          <span className={styles.hint}>Right-click a cover to enlarge it.</span>
+          <span className={styles.hint}>{t("cover.enlargeHint")}</span>
         )}
       </div>
       {zoomed && (
@@ -170,7 +165,7 @@ export function CoverChoices({
           parentFolder={parentFolder}
           folder={folder}
           option={zoomed}
-          label={labelOf(zoomed)}
+          label={labelOf(t, zoomed)}
           onClose={() => setZoomed(null)}
         />
       )}
@@ -186,6 +181,7 @@ interface CoverPreviewProps {
 
 /** Loaded once it gets visible, as closed folders would load a lot of images for nothing. */
 function CoverPreview({ parentFolder, folder, option }: CoverPreviewProps) {
+  const { t } = useTranslation();
   const box = useRef<HTMLSpanElement>(null);
   const [isVisible, setIsVisible] = useState<boolean>(false);
   const { url, hasFailed, onError } = useCoverUrl(
@@ -210,7 +206,7 @@ function CoverPreview({ parentFolder, folder, option }: CoverPreviewProps) {
   return (
     <span ref={box} className={styles.preview}>
       {url && !hasFailed && <img src={url} alt="" onError={onError} />}
-      {hasFailed && "No preview"}
+      {hasFailed && t("cover.noPreview")}
     </span>
   );
 }

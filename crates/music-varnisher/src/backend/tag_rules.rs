@@ -5,6 +5,11 @@ use fancy_regex::Regex;
 use id3::{Frame, Tag, frame::Content};
 use serde::{Deserialize, Serialize};
 
+use crate::{
+    message::{Message, raw},
+    msg,
+};
+
 /// A tag, as in `COMM`, `TXXX:purl` or `ID3v1`, and a regular expression for its text. An empty
 /// pattern matches any text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,7 +45,7 @@ enum Selector {
 }
 
 impl Selector {
-    fn parse(frame: &str) -> Result<Self, String> {
+    fn parse(frame: &str) -> Result<Self, Message> {
         let frame = frame.trim();
         if frame.eq_ignore_ascii_case("ID3v1") {
             return Ok(Self::Id3v1);
@@ -51,23 +56,17 @@ impl Selector {
         };
         let selector = match (id.as_str(), description) {
             ("TXXX" | "WXXX", None | Some("")) => {
-                return Err(format!(
-                    "{id} needs a description after a colon, as in {id}:purl"
-                ));
+                return Err(msg!("backend.rule.needsDescription", tag = id));
             }
             ("TXXX", Some(d)) => Self::ExtendedText(d.to_owned()),
             ("WXXX", Some(d)) => Self::ExtendedLink(d.to_owned()),
-            (_, Some(_)) => return Err(format!("only TXXX and WXXX have a description, not {id}")),
+            (_, Some(_)) => return Err(msg!("backend.rule.noDescription", tag = id)),
             ("COMM", None) => Self::Comment,
             ("USLT", None) => Self::Lyrics,
             (id, None) if TEXT_FRAMES.contains(&id) => Self::Text(id.to_owned()),
             (id, None) if LINK_FRAMES.contains(&id) => Self::Link(id.to_owned()),
             (id, None) => {
-                return Err(format!(
-                    "{id:?} is not a tag that can be removed by its text. Use a text tag like \
-                     TCON, TXXX:<description>, COMM, USLT, a link tag like WOAS, \
-                     WXXX:<description>, or ID3v1"
-                ));
+                return Err(msg!("backend.rule.unknownTag", tag = id));
             }
         };
         Ok(selector)
@@ -226,7 +225,7 @@ pub struct TagRules {
 const BACKTRACK_LIMIT: usize = 100_000;
 
 impl TagRules {
-    pub fn compile(rules: &[TagRule]) -> Result<Self, String> {
+    pub fn compile(rules: &[TagRule]) -> Result<Self, Message> {
         let mut compiled = Vec::new();
         for rule in rules {
             compiled.push(compile(rule)?);
@@ -259,18 +258,25 @@ impl TagRules {
     }
 }
 
-fn compile(rule: &TagRule) -> Result<(Selector, Regex), String> {
+fn compile(rule: &TagRule) -> Result<(Selector, Regex), Message> {
     let name = || format!("{} {:?}", rule.frame.trim(), rule.pattern);
-    let selector = Selector::parse(&rule.frame).map_err(|e| format!("The rule {}: {e}", name()))?;
+    let selector = Selector::parse(&rule.frame)
+        .map_err(|e| msg!("backend.rule.invalid", rule = name(), reason = e))?;
     let regex = fancy_regex::RegexBuilder::new(&rule.pattern)
         .backtrack_limit(BACKTRACK_LIMIT)
         .build()
-        .map_err(|e| format!("The rule {} has an invalid pattern: {e}", name()))?;
+        .map_err(|e| {
+            msg!(
+                "backend.rule.invalidPattern",
+                rule = name(),
+                reason = raw(e)
+            )
+        })?;
     Ok((selector, regex))
 }
 
 /// Checks a single rule, for the user to see right away if it can be used.
-pub fn check_rule(rule: &TagRule) -> Result<(), String> {
+pub fn check_rule(rule: &TagRule) -> Result<(), Message> {
     compile(rule).map(|_| ())
 }
 
@@ -355,15 +361,15 @@ mod tests {
     #[test]
     fn wrong_rules_are_explained() {
         for (frame, pattern, expected) in [
-            ("APIC", "", "is not a tag"),
-            ("XYZ1", "", "is not a tag"),
-            ("TXXX", "", "needs a description"),
-            ("TXXX:", "", "needs a description"),
-            ("COMM:x", "", "only TXXX and WXXX"),
-            ("COMM", "(unclosed", "invalid pattern"),
+            ("APIC", "", "backend.rule.unknownTag"),
+            ("XYZ1", "", "backend.rule.unknownTag"),
+            ("TXXX", "", "backend.rule.needsDescription"),
+            ("TXXX:", "", "backend.rule.needsDescription"),
+            ("COMM:x", "", "backend.rule.noDescription"),
+            ("COMM", "(unclosed", "backend.rule.invalidPattern"),
         ] {
             let error = check_rule(&rule(frame, pattern)).unwrap_err();
-            assert!(error.contains(expected), "{frame}: {error}");
+            assert!(error.to_string().contains(expected), "{frame}: {error}");
             assert!(TagRules::compile(&[rule(frame, pattern)]).is_err());
         }
         for frame in ["WOAS", "wxxx:Site", "USLT", "id3v1", " TSSE "] {

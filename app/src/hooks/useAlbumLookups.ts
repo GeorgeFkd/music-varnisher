@@ -12,15 +12,16 @@ import type {
   LyricsRef,
   MeasuredGain,
 } from "../types/musicVarnisher.ts";
+import { errorText, message, type Text } from "../i18n/message.ts";
 
 export type LookupKind = "album" | "cover" | "lyrics" | "volume" | "genres";
 
 interface Answer {
   /** Passes the result on, null if nothing was found */
   apply: (() => void) | null;
-  message: string | null;
+  message: Text | null;
   serviceFailed: boolean;
-  cacheProblem: string | null;
+  cacheProblem: Text | null;
 }
 
 interface QueuedLookup {
@@ -34,7 +35,7 @@ interface QueuedLookup {
 export interface LookupState {
   status: "pending" | "found" | "failed";
   /** Why it failed, or details about what was found */
-  message: string | null;
+  message: Text | null;
 }
 
 export interface LookupProgress {
@@ -78,7 +79,7 @@ export function lookupState(
 export function useAlbumLookups(cacheFile: string, onCancel?: () => void) {
   const [states, setStates] = useState<LookupStates>({});
   const [progress, setProgress] = useState<LookupProgress | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Text | null>(null);
   // Cancelling makes the request that is still running outdated
   const currentRun = useRef<number>(0);
   const isRunning = useRef<boolean>(false);
@@ -145,7 +146,7 @@ export function useAlbumLookups(cacheFile: string, onCancel?: () => void) {
       } catch (err) {
         answer = {
           apply: null,
-          message: String(err),
+          message: errorText(err),
           serviceFailed: false,
           cacheProblem: null,
         };
@@ -169,7 +170,11 @@ export function useAlbumLookups(cacheFile: string, onCancel?: () => void) {
       failuresInARow = answer.serviceFailed ? failuresInARow + 1 : 0;
       if (failuresInARow === MAX_SERVICE_FAILURES) {
         cancel();
-        setProblem(`The online lookup was stopped: ${answer.message}`);
+        setProblem(
+          message("lookup.stopped", {
+            reason: answer.message ?? message("lookup.unknownReason"),
+          })
+        );
         return;
       }
     }
@@ -255,15 +260,15 @@ export function useAlbumLookups(cacheFile: string, onCancel?: () => void) {
         id,
         label: album,
         look: async () => {
-          const { genres, fromArtist, message, serviceFailed } =
+          const { genres, fromArtist, message: reason, serviceFailed } =
             await lookUpGenres(artist, album, cacheFile, minVotes);
           const found = genres.join(", ");
           return {
             message:
               genres.length === 0
-                ? message
+                ? reason
                 : fromArtist
-                  ? `${found} (the artist's, as the album has none with enough votes)`
+                  ? message("lookup.artistGenres", { genres: found })
                   : found,
             serviceFailed,
             cacheProblem: null,
@@ -319,7 +324,9 @@ export function useAlbumLookups(cacheFile: string, onCancel?: () => void) {
           const measured = await measureVolume(owner, parentFolder, name);
           return {
             apply: measured ? () => onMeasured(id, measured) : null,
-            message: measured ? formatGain(measured.gain.gainHundredths) : "stopped",
+            message: measured
+              ? formatGain(measured.gain.gainHundredths)
+              : message("lookup.measuringStopped"),
             serviceFailed: false,
             cacheProblem: null,
           };

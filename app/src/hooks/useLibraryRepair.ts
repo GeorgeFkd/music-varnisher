@@ -19,6 +19,8 @@ import type {
   RepairResult,
   TagRule,
 } from "../types/musicVarnisher.ts";
+import i18n from "../i18n/index.ts";
+import { errorText, type Text } from "../i18n/message.ts";
 import { useAlbumLookups } from "./useAlbumLookups.ts";
 import {
   isPluginOn,
@@ -103,7 +105,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
   const [inPlaceResult, setInPlaceResult] = useState<InPlaceResult | null>(
     null
   );
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<Text | null>(null);
   // Only the answer to the last decision of a folder counts
   const latestRequest = useRef<Record<string, number>>({});
   // The names that covers were already searched with
@@ -233,7 +235,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
   }
 
   async function pickLibrary() {
-    const selected = await open({ directory: true, title: "Select library" });
+    const selected = await open({ directory: true, title: i18n.t("repair.selectLibrary") });
     if (typeof selected !== "string" || selected.length === 0) return;
     mv.setRepairLibraryFolder(selected);
     clearCheck();
@@ -242,7 +244,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
   async function pickDestination() {
     const selected = await open({
       directory: true,
-      title: "Select where to put the repaired copy",
+      title: i18n.t("repair.selectCopyFolderTitle"),
     });
     if (typeof selected !== "string" || selected.length === 0) return;
     mv.setRepairDestinationFolder(selected);
@@ -302,7 +304,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
       findMissingLyrics(latestFolders.current);
       measureMissingVolumes(latestFolders.current);
     } catch (err) {
-      setErrorMessage(String(err));
+      setErrorMessage(errorText(err));
     } finally {
       setIsBusy(false);
       setProgress(null);
@@ -346,7 +348,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
     } catch (err) {
       // The folders would not match the setting anymore
       clearCheck();
-      setErrorMessage(String(err));
+      setErrorMessage(errorText(err));
     } finally {
       setIsBusy(false);
       setProgress(null);
@@ -409,7 +411,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
         findMissingLyrics([{ name, report }]);
       }
     } catch (err) {
-      setErrorMessage(String(err));
+      setErrorMessage(errorText(err));
     } finally {
       setPendingChecks((prev) => prev - 1);
     }
@@ -537,7 +539,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
       clearCheck();
       setInPlaceResult(changed);
     } catch (err) {
-      setErrorMessage(String(err));
+      setErrorMessage(errorText(err));
     } finally {
       setIsBusy(false);
       setProgress(null);
@@ -563,7 +565,7 @@ export function useLibraryRepair(mv: MusicVarnisher) {
         )
       );
     } catch (err) {
-      setErrorMessage(String(err));
+      setErrorMessage(errorText(err));
     } finally {
       setIsBusy(false);
       setProgress(null);

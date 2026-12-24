@@ -8,6 +8,11 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::{
+    message::{Message, raw},
+    msg,
+};
+
 /// Anything bigger isn't the lyrics of a song.
 const MAX_LYRICS_BYTES: u64 = 1024 * 1024;
 
@@ -77,13 +82,16 @@ impl LyricsRef {
     }
 }
 
-fn read_lyrics_file(path: &Path) -> Result<(LyricsRef, Lyrics), String> {
-    let size = fs::metadata(path).map_err(|e| format!("cannot read {path:?}: {e}"))?;
+fn read_lyrics_file(path: &Path) -> Result<(LyricsRef, Lyrics), Message> {
+    let size = fs::metadata(path)
+        .map_err(|e| msg!("backend.reason.cannotRead", path = path, reason = raw(e)))?;
     if !path.is_absolute() || size.len() > MAX_LYRICS_BYTES {
-        return Err(format!("{path:?} can't be used as lyrics"));
+        return Err(msg!("backend.reason.notLyrics", path = path));
     }
-    let text = fs::read_to_string(path).map_err(|e| format!("cannot read {path:?}: {e}"))?;
-    let lyrics = Lyrics::parse(&text).ok_or_else(|| format!("{path:?} has no lyrics"))?;
+    let text = fs::read_to_string(path)
+        .map_err(|e| msg!("backend.reason.cannotRead", path = path, reason = raw(e)))?;
+    let lyrics =
+        Lyrics::parse(&text).ok_or_else(|| msg!("backend.reason.emptyLyrics", path = path))?;
     let mut hasher = DefaultHasher::new();
     hasher.write(text.as_bytes());
     let reference = LyricsRef {
@@ -94,14 +102,14 @@ fn read_lyrics_file(path: &Path) -> Result<(LyricsRef, Lyrics), String> {
     Ok((reference, lyrics))
 }
 
-pub fn describe_lyrics_file(path: &Path) -> Result<LyricsRef, String> {
+pub fn describe_lyrics_file(path: &Path) -> Result<LyricsRef, Message> {
     Ok(read_lyrics_file(path)?.0)
 }
 
-pub fn load_lyrics(wanted: &LyricsRef) -> Result<Lyrics, String> {
+pub fn load_lyrics(wanted: &LyricsRef) -> Result<Lyrics, Message> {
     let (found, lyrics) = read_lyrics_file(&wanted.path)?;
     if found != *wanted {
-        return Err("they were changed in the meantime, look them up again".to_owned());
+        return Err(msg!("backend.reason.lyricsChanged"));
     }
     Ok(lyrics)
 }

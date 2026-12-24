@@ -9,6 +9,7 @@ use crate::backend::{
     genre_lookup::{AlbumVotes, GenreCatalog, Vote},
     http::{Service, client},
 };
+use crate::{message::Message, msg};
 
 const RECORDINGS: &str = "https://musicbrainz.org/ws/2/recording/";
 const RELEASE_GROUPS: &str = "https://musicbrainz.org/ws/2/release-group/";
@@ -61,8 +62,14 @@ struct ReleaseGroup {
 
 impl MusicCatalog for MusicBrainz {
     fn find_appearances(&self, track: &TrackQuery) -> Result<Vec<AlbumAppearance>, ErrorType> {
-        let response = search::<SearchResponse>(RECORDINGS, &build_query(track))
-            .map_err(|e| format!("searching MusicBrainz for {:?} failed: {e}", track.title))?;
+        let response = search::<SearchResponse>(RECORDINGS, &build_query(track)).map_err(|e| {
+            msg!(
+                "backend.reason.searchFailed",
+                service = "MusicBrainz",
+                name = &track.title,
+                reason = Message::from_error(e)
+            )
+        })?;
 
         Ok(response
             .recordings
@@ -149,7 +156,14 @@ fn find_albums(artist: &str, album: &str) -> Result<Vec<FoundAlbum>, ErrorType> 
         escape(artist)
     );
     let mut found = search::<AlbumSearchResponse>(RELEASE_GROUPS, &query)
-        .map_err(|e| format!("searching MusicBrainz for {album:?} failed: {e}"))?
+        .map_err(|e| {
+            msg!(
+                "backend.reason.searchFailed",
+                service = "MusicBrainz",
+                name = album,
+                reason = Message::from_error(e)
+            )
+        })?
         .release_groups;
     found.retain(|a| a.is(artist, album));
     found.sort_by_key(|a| !a.is_studio_album());
@@ -158,9 +172,12 @@ fn find_albums(artist: &str, album: &str) -> Result<Vec<FoundAlbum>, ErrorType> 
 
 impl GenreCatalog for MusicBrainz {
     fn all_genres(&self) -> Result<Vec<String>, ErrorType> {
-        let response = SERVICE
-            .get(ALL_GENRES, &[("fmt", "txt")])
-            .map_err(|e| format!("downloading the genres of MusicBrainz failed: {e}"))?;
+        let response = SERVICE.get(ALL_GENRES, &[("fmt", "txt")]).map_err(|e| {
+            msg!(
+                "backend.reason.genreListFailed",
+                reason = Message::from_error(e)
+            )
+        })?;
         let text = response.error_for_status()?.text()?;
         Ok(text.lines().map(str::to_owned).collect())
     }
@@ -186,7 +203,12 @@ impl GenreCatalog for MusicBrainz {
                 &format!("{ARTISTS}{artist_id}"),
                 &[("inc", "genres"), ("fmt", "json")],
             )
-            .map_err(|e| format!("looking up the artist on MusicBrainz failed: {e}"))?;
+            .map_err(|e| {
+                msg!(
+                    "backend.reason.artistFailed",
+                    reason = Message::from_error(e)
+                )
+            })?;
         Ok(response.error_for_status()?.json::<ArtistGenres>()?.genres)
     }
 }
@@ -195,8 +217,13 @@ impl CoverCatalog for MusicBrainz {
     fn find_cover(&self, artist: &str, album: &str) -> Result<Option<Vec<u8>>, ErrorType> {
         let found = find_albums(artist, album)?;
         for album in found.iter().take(MAX_ALBUMS_WITHOUT_COVER) {
-            let cover = download_cover(&album.id)
-                .map_err(|e| format!("downloading the cover of {:?} failed: {e}", album.title))?;
+            let cover = download_cover(&album.id).map_err(|e| {
+                msg!(
+                    "backend.reason.coverDownloadFailed",
+                    album = &album.title,
+                    reason = Message::from_error(e)
+                )
+            })?;
             if cover.is_some() {
                 return Ok(cover);
             }

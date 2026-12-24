@@ -6,6 +6,7 @@ use music_varnisher::backend::cover::CoverRef;
 use music_varnisher::backend::loudness::MeasuredGain;
 use music_varnisher::backend::lyrics::{LyricsRef, LyricsState};
 use music_varnisher::backend::tag_rules::{TagRule, TagRules};
+use music_varnisher::message::Message;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -62,6 +63,9 @@ pub struct AppConfig {
     /// Remembers which tracks were official videos. Empty for the default location.
     #[serde(default)]
     pub official_videos_file: String,
+    /// As in the names of the files in `app/src/locales`. Empty for the one of the system.
+    #[serde(default)]
+    pub language: String,
     pub global: GlobalSettings,
 }
 
@@ -71,7 +75,7 @@ pub struct LoadedConfig {
     pub path: String,
     /// `None` if nothing was saved yet or the file could not be read
     pub config: Option<AppConfig>,
-    pub error: Option<String>,
+    pub error: Option<Message>,
     pub default_noise_words: Vec<String>,
     pub album_cache_file: String,
     pub official_videos_file: String,
@@ -111,7 +115,7 @@ pub struct PlannedTrack {
     pub included: bool,
     #[serde(default)]
     pub needs_review: bool,
-    pub review_prompt: Option<String>,
+    pub review_prompt: Option<Message>,
     /// What the source file has. `None` as well if lyrics are not handled.
     #[serde(default)]
     pub lyrics_state: LyricsState,
@@ -149,11 +153,11 @@ pub struct PlannedSubfolder {
     pub effective_destination: String,
     #[serde(default)]
     pub needs_review: bool,
-    pub prompt: Option<String>,
+    pub prompt: Option<Message>,
     #[serde(default)]
     pub tracks: Vec<PlannedTrack>,
     #[serde(default)]
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Message>,
     /// Kept apart from `warnings`, as the names can be picked in the UI
     #[serde(default)]
     pub conflicts: Vec<TagConflict>,
@@ -190,7 +194,7 @@ pub struct UnwantedCount {
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
     pub source_folder: PathBuf,
-    pub global_prompt: Option<String>,
+    pub global_prompt: Option<Message>,
     #[serde(default)]
     pub highlight_destination: bool,
     /// Keyed by deterministic subfolder hash ID
@@ -227,7 +231,7 @@ pub struct ExecutePlanRequest {
 pub struct ExecuteProgress {
     pub current: usize,
     pub total: usize,
-    pub message: String,
+    pub message: Message,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -326,7 +330,7 @@ pub struct InPlaceResult {
     /// How many tracks were added to the list of official videos
     pub official_videos: usize,
     /// Set if it stopped before everything was done
-    pub error: Option<String>,
+    pub error: Option<Message>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -342,10 +346,10 @@ pub struct AlbumLookupRequest {
 pub struct AlbumLookup {
     pub album: Option<String>,
     /// Why no album was found
-    pub message: Option<String>,
+    pub message: Option<Message>,
     /// The service can't be reached, so trying other albums is pointless for now
     pub service_failed: bool,
-    pub cache_problem: Option<String>,
+    pub cache_problem: Option<Message>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -365,7 +369,7 @@ pub struct CoverLookupRequest {
 pub struct CoverLookup {
     pub cover: Option<CoverOption>,
     /// Why no cover was found
-    pub message: Option<String>,
+    pub message: Option<Message>,
     pub service_failed: bool,
 }
 
@@ -387,7 +391,7 @@ pub struct GenreLookup {
     /// The album had none with enough votes
     pub from_artist: bool,
     /// Why none were found
-    pub message: Option<String>,
+    pub message: Option<Message>,
     pub service_failed: bool,
 }
 
@@ -415,7 +419,7 @@ pub struct LyricsLookup {
     /// By file name
     pub found: BTreeMap<String, LyricsRef>,
     /// How many were found, or why it stopped
-    pub message: String,
+    pub message: Message,
     pub service_failed: bool,
 }
 
@@ -425,7 +429,7 @@ fn check_options(
     uniform_names: bool,
     track_volume: bool,
     tag_rules: &[TagRule],
-) -> Result<CheckOptions, String> {
+) -> Result<CheckOptions, Message> {
     Ok(CheckOptions {
         noise_words: noise_words.to_vec(),
         uniform_names,
@@ -437,7 +441,7 @@ fn check_options(
 macro_rules! impl_check_options {
     ($($request:ty),*) => {$(
         impl $request {
-            pub fn check_options(&self) -> Result<CheckOptions, String> {
+            pub fn check_options(&self) -> Result<CheckOptions, Message> {
                 check_options(
                     &self.noise_words,
                     self.uniform_names,

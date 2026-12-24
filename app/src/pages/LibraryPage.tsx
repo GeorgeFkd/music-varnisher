@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { MusicVarnisher } from "../hooks/useMusicVarnisher";
 import { GlobalSettingsSection } from "../components/GlobalSettingsSection";
 import { SubfoldersSection } from "../components/SubfoldersSection";
@@ -13,22 +14,23 @@ export interface LibraryPageProps {
 }
 
 export function LibraryPage({ mv }: LibraryPageProps) {
+  const { t } = useTranslation();
   const [isInfoModalOpen, setIsInfoModalOpen] = useState<boolean>(false);
 
   return (
     <>
-      <section className={styles.folderRow} aria-label="Source music folder">
+      <section className={styles.folderRow} aria-label={t("library.source")}>
         <button
           type="button"
           className={styles.selectFolderBtn}
           onClick={() => void mv.pickSourceFolder()}
           disabled={mv.isBusy}
         >
-          Select music folder
+          {t("library.selectSource")}
         </button>
         <span className={styles.folderPath}>{mv.sourceFolder}</span>
         <InfoButton
-          label="About Music Varnisher"
+          label={t("about.title")}
           onClick={() => setIsInfoModalOpen(true)}
         />
       </section>

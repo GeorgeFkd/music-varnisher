@@ -1,4 +1,5 @@
 import type { MouseEvent } from "react";
+import { useTranslation } from "react-i18next";
 import styles from "./IgnoreButtons.module.css";
 
 /** A button inside a folder's summary, which doesn't open or close the folder. */
@@ -28,34 +29,35 @@ export function IgnoreButtons({
   onOnlyThis,
   onAllButThis,
 }: IgnoreButtonsProps) {
+  const { t } = useTranslation();
   return (
     <span className={styles.actions}>
-      {isIgnored && <span className={styles.badge}>ignored</span>}
+      {isIgnored && <span className={styles.badge}>{t("ignore.badge")}</span>}
       <button
         type="button"
         className={styles.btn}
         disabled={disabled}
         onClick={summaryAction(onToggle)}
       >
-        {isIgnored ? "Include" : "Ignore"}
+        {isIgnored ? t("ignore.include") : t("ignore.ignore")}
       </button>
       <button
         type="button"
         className={styles.btn}
         disabled={disabled}
-        title="Include only this folder and ignore the others"
+        title={t("ignore.onlyThisHint")}
         onClick={summaryAction(onOnlyThis)}
       >
-        Only this
+        {t("ignore.onlyThis")}
       </button>
       <button
         type="button"
         className={styles.btn}
         disabled={disabled}
-        title="Ignore only this folder and include the others"
+        title={t("ignore.allButThisHint")}
         onClick={summaryAction(onAllButThis)}
       >
-        All but this
+        {t("ignore.allButThis")}
       </button>
     </span>
   );
@@ -63,31 +65,30 @@ export function IgnoreButtons({
 
 export interface IgnoredSummaryProps {
   count: number;
-  total: number;
-  /** What happens to them, as in "not repaired" */
-  effect: string;
+  /** How many are ignored, and what that means */
+  text: string;
   disabled?: boolean;
   onIncludeAll: () => void;
 }
 
 export function IgnoredSummary({
   count,
-  total,
-  effect,
+  text,
   disabled = false,
   onIncludeAll,
 }: IgnoredSummaryProps) {
+  const { t } = useTranslation();
   if (count === 0) return null;
   return (
     <p className={styles.summary}>
-      Ignoring {count} of {total} folder(s): they are {effect}.{" "}
+      {text}{" "}
       <button
         type="button"
         className={styles.btn}
         disabled={disabled}
         onClick={onIncludeAll}
       >
-        Include all
+        {t("ignore.includeAll")}
       </button>
     </p>
   );

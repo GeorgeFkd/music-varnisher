@@ -9,7 +9,12 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{backend::id3_wrapper::read_cover_data, paths::is_plain_name};
+use crate::{
+    backend::id3_wrapper::read_cover_data,
+    message::{Message, raw},
+    msg,
+    paths::is_plain_name,
+};
 
 /// Every track gets its own copy, so anything bigger is likely a mistake.
 pub const MAX_COVER_BYTES: u64 = 10 * 1024 * 1024;
@@ -114,18 +119,19 @@ fn jpeg_size(data: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-pub fn to_cover(data: Vec<u8>) -> Result<Cover, String> {
+pub fn to_cover(data: Vec<u8>) -> Result<Cover, Message> {
     if data.len() as u64 > MAX_COVER_BYTES {
-        return Err("the image is bigger than 10 MB".to_owned());
+        return Err(msg!("backend.reason.imageTooBig", megabytes = 10u32));
     }
     let (mime_type, _) =
-        image_type_and_size(&data).ok_or("it is not a JPEG or PNG image, or it is damaged")?;
+        image_type_and_size(&data).ok_or_else(|| msg!("backend.reason.notJpegOrPng"))?;
     Ok(Cover { mime_type, data })
 }
 
 /// A JPEG or PNG as it is. Other images become a PNG of their first frame.
-pub fn read_image(path: &Path) -> Result<Cover, String> {
-    let describe = |e: std::io::Error| format!("cannot read {path:?}: {e}");
+pub fn read_image(path: &Path) -> Result<Cover, Message> {
+    let describe =
+        |e: std::io::Error| msg!("backend.reason.cannotRead", path = path, reason = raw(e));
     let mut data = Vec::new();
     fs::File::open(path)
         .map_err(describe)?
@@ -133,24 +139,26 @@ pub fn read_image(path: &Path) -> Result<Cover, String> {
         .read_to_end(&mut data)
         .map_err(describe)?;
     if data.len() as u64 > MAX_IMAGE_FILE_BYTES {
-        return Err(format!(
-            "cannot use {path:?}: the file is bigger than 50 MB"
+        return Err(msg!(
+            "backend.reason.cannotUse",
+            path = path,
+            reason = msg!("backend.reason.imageTooBig", megabytes = 50u32)
         ));
     }
     if image_type_and_size(&data).is_none() {
-        data = to_png(&data).map_err(|e| format!("cannot use {path:?}: {e}"))?;
+        data =
+            to_png(&data).map_err(|e| msg!("backend.reason.cannotUse", path = path, reason = e))?;
     }
-    to_cover(data).map_err(|e| format!("cannot use {path:?}: {e}"))
+    to_cover(data).map_err(|e| msg!("backend.reason.cannotUse", path = path, reason = e))
 }
 
 /// The first frame of a GIF, WebP or BMP image.
-fn to_png(data: &[u8]) -> Result<Vec<u8>, String> {
-    let image = image::load_from_memory(data)
-        .map_err(|_| "it is not an image that can be used, or it is damaged".to_owned())?;
+fn to_png(data: &[u8]) -> Result<Vec<u8>, Message> {
+    let image = image::load_from_memory(data).map_err(|_| msg!("backend.reason.notAnImage"))?;
     let mut png = Vec::new();
     image
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-        .map_err(|e| format!("it can't be turned into a PNG ({e})"))?;
+        .map_err(|e| msg!("backend.reason.noPng", reason = raw(e)))?;
     Ok(png)
 }
 
@@ -189,11 +197,11 @@ fn is_folder_image(file_name: &str) -> bool {
 }
 
 /// Loads a cover of the folder `dir`, and makes sure that it is still the same image.
-pub fn load_cover(dir: &Path, cover: &CoverRef) -> Result<Cover, String> {
+pub fn load_cover(dir: &Path, cover: &CoverRef) -> Result<Cover, Message> {
     let loaded = match &cover.source {
         CoverSource::Track { file } if is_plain_name(file) => read_cover_data(&dir.join(file))
-            .map_err(|e| format!("cannot read {file:?}: {e}"))
-            .and_then(|data| data.ok_or(format!("{file:?} has no cover anymore")))
+            .map_err(|e| msg!("backend.reason.cannotRead", path = file, reason = raw(e)))
+            .and_then(|data| data.ok_or_else(|| msg!("backend.reason.coverGone", file = file)))
             .and_then(to_cover)?,
         CoverSource::Folder { file } if is_plain_name(file) && is_folder_image(file) => {
             read_image(&dir.join(file))?
@@ -201,10 +209,15 @@ pub fn load_cover(dir: &Path, cover: &CoverRef) -> Result<Cover, String> {
         CoverSource::Image { path } | CoverSource::Download { path } if path.is_absolute() => {
             read_image(path)?
         }
-        source => return Err(format!("invalid cover: {source:?}")),
+        source => {
+            return Err(msg!(
+                "backend.reason.invalidCover",
+                source = raw(format!("{source:?}"))
+            ));
+        }
     };
     if describe_cover(&loaded.data).id != cover.id {
-        return Err("the image was changed in the meantime, choose it again".to_owned());
+        return Err(msg!("backend.reason.imageChanged"));
     }
     Ok(loaded)
 }
@@ -264,7 +277,7 @@ mod tests {
                 source,
             };
             let error = load_cover(Path::new("/"), &cover).unwrap_err();
-            assert!(error.starts_with("invalid cover"), "{error}");
+            assert_eq!(error.id, "backend.reason.invalidCover");
         }
     }
 

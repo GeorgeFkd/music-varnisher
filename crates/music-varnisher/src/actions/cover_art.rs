@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::backend::cover::{
     CoverInfo, CoverRef, CoverSource, describe_cover, find_folder_images, load_cover, read_image,
 };
+use crate::{message::Message, msg};
 
 /// With fewer tracks, all of them being different doesn't say much.
 const MIN_TRACKS_OF_PLAYLIST: usize = 3;
@@ -54,7 +55,7 @@ pub struct CoverReport {
     pub is_kept: bool,
     pub needs_choice: bool,
     /// Why the choice of the user can't be used
-    pub problem: Option<String>,
+    pub problem: Option<Message>,
 }
 
 fn to_option(info: &CoverInfo, source: CoverSource, track_count: usize) -> Option<CoverOption> {
@@ -78,12 +79,18 @@ impl CoverOption {
 }
 
 /// An image from anywhere on the computer.
-pub fn option_from_image(path: &Path) -> Result<CoverOption, String> {
+pub fn option_from_image(path: &Path) -> Result<CoverOption, Message> {
     let info = describe_cover(&read_image(path)?.data);
     let source = CoverSource::Image {
         path: path.to_owned(),
     };
-    to_option(&info, source, 0).ok_or_else(|| format!("cannot use {path:?}"))
+    to_option(&info, source, 0).ok_or_else(|| {
+        msg!(
+            "backend.reason.cannotUse",
+            path = path,
+            reason = msg!("backend.reason.notAnImage")
+        )
+    })
 }
 
 /// `tracks` are the file names with their current covers. `online` is one that was downloaded.

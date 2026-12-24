@@ -5,7 +5,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::is_audio_and_supported;
+use crate::{
+    is_audio_and_supported,
+    message::{Message, raw},
+    msg,
+};
 
 /// Resolves symlinks and `..` even if the path doesn't exist yet,
 /// by canonicalizing the deepest existing ancestor.
@@ -73,15 +77,24 @@ pub fn safe_component(text: &str, fallback: &str) -> String {
 
 /// Err unless the destination is a different folder that is neither inside
 /// the library nor contains it.
-pub fn check_destination_outside_library(library: &Path, destination: &Path) -> Result<(), String> {
-    let library =
-        resolve_path(library).map_err(|e| format!("Cannot resolve library folder: {e}"))?;
-    let destination =
-        resolve_path(destination).map_err(|e| format!("Cannot resolve destination folder: {e}"))?;
+pub fn check_destination_outside_library(
+    library: &Path,
+    destination: &Path,
+) -> Result<(), Message> {
+    let library = resolve_path(library)
+        .map_err(|e| msg!("backend.error.cannotRead", path = library, reason = raw(e)))?;
+    let destination = resolve_path(destination).map_err(|e| {
+        msg!(
+            "backend.error.cannotRead",
+            path = destination,
+            reason = raw(e)
+        )
+    })?;
     if destination.starts_with(&library) || library.starts_with(&destination) {
-        return Err(format!(
-            "The destination {destination:?} must be a different folder than the library {library:?}, \
-             and must not be inside it or contain it."
+        return Err(msg!(
+            "backend.error.destinationInLibrary",
+            destination = &destination,
+            library = &library
         ));
     }
     Ok(())

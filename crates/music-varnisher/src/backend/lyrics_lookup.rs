@@ -12,6 +12,8 @@ use crate::{
         lyrics::{Lyrics, LyricsRef, LyricsState, describe_lyrics_file},
     },
     ids::fnv1a,
+    message::raw,
+    msg,
     paths::write_atomically,
 };
 
@@ -125,7 +127,7 @@ pub fn find_lyrics_cached(
     query: &SongQuery,
 ) -> Result<LyricsAnswer, LookupError> {
     if !cache_dir.is_absolute() {
-        let message = format!("the folder for lyrics needs a complete path: {cache_dir:?}");
+        let message = msg!("backend.reason.needsCompletePath", path = cache_dir);
         return Err(LookupError::Catalog(message));
     }
     // Several artists in one tag are separated by a zero byte
@@ -168,11 +170,15 @@ pub fn find_lyrics_cached(
         return Ok(LyricsAnswer::NotFound);
     }
 
-    let (lyrics, is_instrumental) =
-        find_lyrics(catalog, &query).map_err(|e| LookupError::Catalog(e.to_string()))?;
+    let (lyrics, is_instrumental) = find_lyrics(catalog, &query).map_err(LookupError::catalog)?;
     let save = |path: &Path, text: &str| {
-        write_atomically(path, text)
-            .map_err(|e| LookupError::Catalog(format!("cannot save {path:?}: {e}")))
+        write_atomically(path, text).map_err(|e| {
+            LookupError::Catalog(msg!(
+                "backend.reason.cannotSave",
+                path = path,
+                reason = raw(e)
+            ))
+        })
     };
     match lyrics {
         Some(lyrics) => {

@@ -3,10 +3,14 @@ use std::time::Duration;
 use reqwest::StatusCode;
 use serde::Deserialize;
 
-use crate::backend::{
-    album_lookup::ErrorType,
-    http::Service,
-    lyrics_lookup::{LyricsCatalog, SongLyrics, SongQuery},
+use crate::{
+    backend::{
+        album_lookup::ErrorType,
+        http::Service,
+        lyrics_lookup::{LyricsCatalog, SongLyrics, SongQuery},
+    },
+    message::Message,
+    msg,
 };
 
 const GET: &str = "https://lrclib.net/api/get";
@@ -43,8 +47,9 @@ impl From<Record> for SongLyrics {
     }
 }
 
-fn describe(song: &SongQuery, error: impl std::fmt::Display) -> ErrorType {
-    format!("searching LRCLIB for {:?} failed: {error}", song.title).into()
+fn describe(song: &SongQuery, error: impl Into<ErrorType>) -> ErrorType {
+    let reason = Message::from_error(error.into());
+    msg!("backend.reason.searchFailed", service = "LRCLIB", name = &song.title, reason = reason).into()
 }
 
 impl LyricsCatalog for Lrclib {

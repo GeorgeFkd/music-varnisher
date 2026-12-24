@@ -15,6 +15,8 @@ use music_varnisher::backend::scanner::{FolderScan, scan};
 use music_varnisher::backend::tag_rules::{TagRule, TagRules, check_rule};
 use music_varnisher::backend::video_list::{OfficialVideo, update_video_list};
 use music_varnisher::ids::*;
+use music_varnisher::message::{Message, raw};
+use music_varnisher::msg;
 use music_varnisher::paths::*;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -25,20 +27,25 @@ use tauri::Emitter;
 use types::*;
 
 #[tauri::command]
-pub async fn scan_music_folder(folder_path: String) -> Result<FolderScan, String> {
+pub async fn scan_music_folder(folder_path: String) -> Result<FolderScan, Message> {
     tauri::async_runtime::spawn_blocking(move || {
-        scan(Path::new(&folder_path)).map_err(|e| e.to_string())
+        scan(Path::new(&folder_path)).map_err(|e| {
+            msg!(
+                "backend.error.cannotRead",
+                path = &folder_path,
+                reason = raw(e)
+            )
+        })
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| msg!("backend.error.crashed", reason = raw(e)))?
 }
 
 #[tauri::command]
-pub async fn calculate_plan(req: CalculatePlanRequest) -> Result<Plan, String> {
+pub async fn calculate_plan(req: CalculatePlanRequest) -> Result<Plan, Message> {
     tauri::async_runtime::spawn_blocking(move || calculate_plan_impl(req))
         .await
-        .map_err(|e| format!("Plan calculation task failed: {e}"))?
-        .map_err(|e| e.to_string())
+        .map_err(|e| msg!("backend.error.crashed", reason = raw(e)))?
 }
 
 /// Cleans the tracks of a folder once the user has settled on its artist.
@@ -77,15 +84,14 @@ pub fn remove_artist_from_tracks(
 pub async fn execute_plan(
     app: tauri::AppHandle,
     req: ExecutePlanRequest,
-) -> Result<String, String> {
+) -> Result<Message, Message> {
     tauri::async_runtime::spawn_blocking(move || {
         execute_plan_impl(req, |progress| {
             let _ = app.emit("execute-progress", progress);
         })
     })
     .await
-    .map_err(|e| format!("Plan execution task failed: {e}"))?
-    .map_err(|e| e.to_string())
+    .map_err(|e| msg!("backend.error.crashed", reason = raw(e)))?
 }
 
 fn plugin_enabled(req: &[PluginConfig], name: &str) -> bool {
@@ -103,7 +109,7 @@ fn choose_pinned_album_or_recalculate(
     ovr: Option<&FolderOverride>,
     prev: Option<&PlannedSubfolder>,
     plugins: &[PluginConfig],
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<Message>,
     conflicts: &mut Vec<TagConflict>,
 ) -> String {
     let pinned_album = ovr.filter(|o| o.pinned_album).and_then(|o| o.album.clone());
@@ -139,7 +145,7 @@ fn choose_pinned_artist_or_recalculate(
     ovr: Option<&FolderOverride>,
     prev: Option<&PlannedSubfolder>,
     plugins: &[PluginConfig],
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<Message>,
     conflicts: &mut Vec<TagConflict>,
 ) -> String {
     // Same priority for the artist. Reading tags is local and cheap, so it's always computed.
@@ -391,17 +397,20 @@ fn plan_subfolder(req: &CalculatePlanRequest, dir: &PathBuf) -> Option<PlannedSu
 }
 
 /// The genres come from the UI, so they are checked before they are written.
-fn checked_genres(genres: &[String]) -> Result<Vec<String>, String> {
+fn checked_genres(genres: &[String]) -> Result<Vec<String>, Message> {
     let is_bad = |g: &String| g.trim().is_empty() || g.len() > 100 || g.contains('\0');
     if genres.len() > MAX_GENRES || genres.iter().any(is_bad) {
-        return Err(format!("Invalid genres: {genres:?}"));
+        return Err(msg!(
+            "backend.error.invalidGenres",
+            genres = genres.join(", ")
+        ));
     }
     Ok(genres.to_vec())
 }
 
 /// Checks a rule of the user, before it is saved.
 #[tauri::command]
-pub fn check_tag_rule(rule: TagRule) -> Result<(), String> {
+pub fn check_tag_rule(rule: TagRule) -> Result<(), Message> {
     check_rule(&rule)
 }
 
@@ -421,16 +430,21 @@ fn target_folder(folder_name: &str) -> PathBuf {
     PathBuf::from(folder_name)
 }
 
-pub fn calculate_plan_impl(req: CalculatePlanRequest) -> Result<Plan, String> {
+pub fn calculate_plan_impl(req: CalculatePlanRequest) -> Result<Plan, Message> {
     let root = Path::new(&req.source_folder);
     if !root.is_dir() {
-        return Err(format!("Invalid source folder: {:?}", req.source_folder));
+        return Err(msg!(
+            "backend.error.invalidFolder",
+            path = &req.source_folder
+        ));
     }
 
     TagRules::compile(&req.global.tag_rules)?;
     let mut subfolders = HashMap::new();
-    for entry in fs::read_dir(root).map_err(|e| e.to_string())? {
-        let dir = entry.map_err(|e| e.to_string())?.path();
+    let cannot_read =
+        |e: std::io::Error| msg!("backend.error.cannotRead", path = root, reason = raw(e));
+    for entry in fs::read_dir(root).map_err(cannot_read)? {
+        let dir = entry.map_err(cannot_read)?.path();
         if !dir.is_dir() {
             continue;
         }
@@ -451,12 +465,16 @@ pub fn calculate_plan_impl(req: CalculatePlanRequest) -> Result<Plan, String> {
 pub fn execute_plan_impl(
     req: ExecutePlanRequest,
     mut on_progress: impl FnMut(ExecuteProgress),
-) -> Result<String, String> {
+) -> Result<Message, Message> {
     let library = req.source_folder.as_path();
     if !library.is_dir() {
-        return Err(format!("Invalid source folder: {:?}", req.source_folder));
+        return Err(msg!(
+            "backend.error.invalidFolder",
+            path = &req.source_folder
+        ));
     }
-    let library_root = resolve_path(library).map_err(|e| e.to_string())?;
+    let library_root = resolve_path(library)
+        .map_err(|e| msg!("backend.error.cannotRead", path = library, reason = raw(e)))?;
     let write_album_tags = plugin_enabled(&req.global.plugins, "album_tagging");
     let write_covers = plugin_enabled(&req.global.plugins, "cover_art");
     let write_lyrics = plugin_enabled(&req.global.plugins, "lyrics_lookup");
@@ -479,19 +497,19 @@ pub fn execute_plan_impl(
             .unwrap_or(&req.global.destination_folder);
         let trimmed = destination.trim();
         if trimmed.is_empty() {
-            return Err(format!("No destination folder set for {:?}", sub.name));
+            return Err(msg!("backend.error.noDestination", folder = &sub.name));
         }
         let destination = expand_tilde(trimmed);
         check_destination_outside_library(library, &destination)?;
 
         if !is_plain_name(&sub.name) {
-            return Err(format!("Invalid subfolder name: {:?}", sub.name));
+            return Err(msg!("backend.error.invalidFolder", path = &sub.name));
         }
         let chosen_cover = sub.cover.as_ref().and_then(|c| c.chosen.as_ref());
         let cover: Option<Arc<Cover>> = match chosen_cover.filter(|_| write_covers) {
             Some(chosen) => {
                 let cover = load_cover(&library.join(&sub.name), chosen)
-                    .map_err(|e| format!("The cover for {:?} can't be used: {e}", sub.name))?;
+                    .map_err(|e| msg!("backend.error.cover", folder = &sub.name, reason = e))?;
                 Some(Arc::new(cover))
             }
             None => None,
@@ -510,27 +528,30 @@ pub fn execute_plan_impl(
                 Some(m)
             }
             Some(_) => {
-                return Err(format!(
-                    "The songs of {:?} were changed since their volume was measured. Calculate the changes again.",
-                    sub.name
-                ));
+                return Err(msg!("backend.error.songsChanged", folder = &sub.name));
             }
             None => None,
         };
 
         for track in sub.tracks.iter().filter(|t| t.included) {
             if !is_plain_name(&track.source_file) {
-                return Err(format!("Invalid file name: {:?}", track.source_file));
+                return Err(msg!(
+                    "backend.error.invalidFileName",
+                    file = &track.source_file
+                ));
             }
             if !is_plain_name(&track.target_name) {
-                return Err(format!("Invalid file name: {:?}", track.target_name));
+                return Err(msg!(
+                    "backend.error.invalidFileName",
+                    file = &track.target_name
+                ));
             }
             let source = library.join(&sub.name).join(&track.source_file);
             if !source.is_file() {
-                return Err(format!("Source file is missing: {source:?}"));
+                return Err(msg!("backend.error.sourceMissing", path = &source));
             }
             let track_number = TrackNumber::try_from(track.track_number)
-                .map_err(|_| format!("Track number out of range: {}", track.track_number))?;
+                .map_err(|_| msg!("backend.error.trackNumber", number = track.track_number))?;
 
             let new_lyrics = track
                 .lyrics
@@ -538,7 +559,11 @@ pub fn execute_plan_impl(
                 .filter(|l| write_lyrics && l.improves(track.lyrics_state));
             let lyrics = match new_lyrics {
                 Some(found) => Some(load_lyrics(found).map_err(|e| {
-                    format!("The lyrics for {:?} can't be used: {e}", track.source_file)
+                    msg!(
+                        "backend.error.lyrics",
+                        file = &track.source_file,
+                        reason = e
+                    )
                 })?),
                 None => None,
             };
@@ -550,12 +575,10 @@ pub fn execute_plan_impl(
                 &track.target_name,
             ));
             if target.exists() {
-                return Err(format!(
-                    "Target already exists, not overwriting: {target:?}"
-                ));
+                return Err(msg!("backend.error.targetExists", path = &target));
             }
             if !seen_targets.insert(target.clone()) {
-                return Err(format!("Two tracks would be written to {target:?}"));
+                return Err(msg!("backend.error.sameTarget", path = &target));
             }
 
             let genres = match write_genres && !sub.genres.is_empty() {
@@ -609,7 +632,7 @@ pub fn execute_plan_impl(
     }
 
     if jobs.is_empty() {
-        return Err("Nothing to copy: the plan has no included tracks.".to_owned());
+        return Err(msg!("backend.error.nothingToCopy"));
     }
 
     let official_videos = videos.len();
@@ -620,12 +643,18 @@ pub fn execute_plan_impl(
     on_progress(ExecuteProgress {
         current: 0,
         total,
-        message: format!("Starting execution for {total} tracks..."),
+        message: msg!("backend.progress.starting", count = total),
     });
 
     // Pass 2: copy, then tag the copy.
     for (idx, job) in jobs.iter().enumerate() {
-        let resolved = resolve_path(&job.target).map_err(|e| e.to_string())?;
+        let resolved = resolve_path(&job.target).map_err(|e| {
+            msg!(
+                "backend.error.cannotRead",
+                path = &job.target,
+                reason = raw(e)
+            )
+        })?;
         assert!(
             !resolved.starts_with(&library_root),
             "refusing to write inside the library: {resolved:?}"
@@ -640,39 +669,48 @@ pub fn execute_plan_impl(
         on_progress(ExecuteProgress {
             current: idx,
             total,
-            message: format!("Copying {file_label}..."),
+            message: msg!("backend.progress.copying", name = &file_label),
         });
 
         if let Some(parent) = job.target.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("{parent:?}: {e}"))?;
+            fs::create_dir_all(parent)
+                .map_err(|e| msg!("backend.error.cannotCreate", path = parent, reason = raw(e)))?;
         }
 
-        fs::copy(&job.source, &job.target)
-            .map_err(|e| format!("Copying {:?} failed: {e}", job.source))?;
+        fs::copy(&job.source, &job.target).map_err(|e| {
+            msg!(
+                "backend.error.copyingFailed",
+                path = &job.source,
+                reason = raw(e)
+            )
+        })?;
 
         if let Err(e) = write_tag_changes(&job.target, &job.tags) {
             let _ = fs::remove_file(&job.target);
-            return Err(format!("Tagging {:?} failed: {e}", job.target));
+            return Err(msg!(
+                "backend.error.taggingFailed",
+                path = &job.target,
+                reason = Message::from_error(e)
+            ));
         }
 
         on_progress(ExecuteProgress {
             current: idx + 1,
             total,
-            message: format!("Tagged {file_label}"),
+            message: msg!("backend.progress.tagged", name = &file_label),
         });
     }
 
-    let mut message = format!(
-        "Copied {} track(s) to the destination. The library was not modified.",
-        jobs.len()
-    );
-    if official_videos > 0 {
-        message += &format!(
-            " {official_videos} of them were official videos and are listed in {}.",
-            list_file.display()
-        );
+    let copied = msg!("backend.done.copied", count = jobs.len());
+    if official_videos == 0 {
+        return Ok(copied);
     }
-    Ok(message)
+    let videos = msg!(
+        "backend.done.videos",
+        count = official_videos,
+        path = &list_file
+    );
+    Ok(msg!("backend.sentences", first = copied, second = videos))
 }
 
 #[cfg(test)]
@@ -1017,7 +1055,7 @@ mod tests {
         );
 
         global.tag_rules = vec![rule("APIC", "")];
-        assert!(calculate(&global).unwrap_err().contains("APIC"));
+        assert!(calculate(&global).unwrap_err().to_string().contains("APIC"));
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1106,11 +1144,7 @@ mod tests {
             .unwrap();
         file.set_modified(std::time::SystemTime::UNIX_EPOCH)
             .unwrap();
-        assert!(
-            execute(&plan)
-                .unwrap_err()
-                .contains("since their volume was measured")
-        );
+        assert!(execute(&plan).unwrap_err().id == "backend.error.songsChanged");
         assert!(!root.join("out").exists());
         assert_eq!(
             calculate(Some(plan.clone()))
@@ -1249,7 +1283,12 @@ mod tests {
             |_| {},
         )
         .unwrap();
-        assert!(message.contains("1 of them"), "{message}");
+        assert!(
+            message
+                .to_string()
+                .contains("backend.done.videos (count: 1"),
+            "{message}"
+        );
         let list: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&list_file).unwrap()).unwrap();
         let tracks = list["tracks"].as_array().unwrap();

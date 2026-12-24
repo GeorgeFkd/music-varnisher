@@ -24,8 +24,11 @@ import type {
   TagRule,
   GenreLookup,
 } from "../types/musicVarnisher.ts";
+import type { Message } from "../i18n/message.ts";
 
 export type { FolderScan };
+
+// Everything here fails with a `Message`
 
 export function loadConfig(): Promise<LoadedConfig> {
   return invoke<LoadedConfig>("load_config");
@@ -72,7 +75,7 @@ export async function executePlan(
   overrides: Record<string, FolderOverride>,
   plan: Plan,
   officialVideosFile: string
-): Promise<string> {
+): Promise<Message> {
   const req: ExecutePlanRequest = {
     sourceFolder,
     global,
@@ -80,7 +83,7 @@ export async function executePlan(
     plan,
     officialVideosFile,
   };
-  return invoke<string>("execute_plan", { req });
+  return invoke<Message>("execute_plan", { req });
 }
 
 export function checkLibrary(

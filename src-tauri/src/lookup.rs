@@ -19,23 +19,25 @@ use music_varnisher::backend::lyrics_lookup::{
     LyricsAnswer, LyricsCatalog, SongQuery, find_lyrics_cached,
 };
 use music_varnisher::backend::musicbrainz::MusicBrainz;
+use music_varnisher::message::{Message, raw};
+use music_varnisher::msg;
 use music_varnisher::paths::{expand_tilde, get_only_audio_files, is_plain_name};
 use std::collections::BTreeMap;
 
 #[tauri::command]
-pub async fn look_up_album(req: AlbumLookupRequest) -> Result<AlbumLookup, String> {
+pub async fn look_up_album(req: AlbumLookupRequest) -> Result<AlbumLookup, Message> {
     tauri::async_runtime::spawn_blocking(move || look_up_album_impl(req, &MusicBrainz))
         .await
-        .map_err(|e| format!("Album lookup failed: {e}"))?
+        .map_err(|e| msg!("backend.error.crashed", reason = raw(e)))?
 }
 
 fn look_up_album_impl(
     req: AlbumLookupRequest,
     catalog: &dyn MusicCatalog,
-) -> Result<AlbumLookup, String> {
+) -> Result<AlbumLookup, Message> {
     let dir = expand_tilde(&req.parent_folder).join(&req.folder);
     if !is_plain_name(&req.folder) || !dir.is_dir() {
-        return Err(format!("Invalid folder: {dir:?}"));
+        return Err(msg!("backend.error.invalidFolder", path = &dir));
     }
     let files = get_only_audio_files(&dir);
     let result = find_album_cached(
@@ -47,7 +49,7 @@ fn look_up_album_impl(
     let service_failed = matches!(result.album, Err(LookupError::Catalog(_)));
     let (album, message) = match result.album {
         Ok(album) => (Some(album), None),
-        Err(e) => (None, Some(e.to_string())),
+        Err(e) => (None, Some(e.into_message())),
     };
     Ok(AlbumLookup {
         album,
@@ -58,12 +60,12 @@ fn look_up_album_impl(
 }
 
 #[tauri::command]
-pub async fn look_up_cover(req: CoverLookupRequest) -> Result<CoverLookup, String> {
+pub async fn look_up_cover(req: CoverLookupRequest) -> Result<CoverLookup, Message> {
     tauri::async_runtime::spawn_blocking(move || {
         let cache_dir = expand_tilde(&req.cache_file).with_file_name("covers");
         let found = find_cover_cached(&MusicBrainz, &cache_dir, &req.artist, &req.album, req.retry);
         let service_failed = matches!(found, Err(LookupError::Catalog(_)));
-        let cover = found.map_err(|e| e.to_string()).and_then(|path| {
+        let cover = found.map_err(LookupError::into_message).and_then(|path| {
             let mut cover = option_from_image(&path)?;
             cover.source = CoverSource::Download { path };
             Ok(cover)
@@ -79,11 +81,11 @@ pub async fn look_up_cover(req: CoverLookupRequest) -> Result<CoverLookup, Strin
         }
     })
     .await
-    .map_err(|e| format!("Cover lookup failed: {e}"))
+    .map_err(|e| msg!("backend.error.crashed", reason = raw(e)))
 }
 
 #[tauri::command]
-pub async fn look_up_genres(req: GenreLookupRequest) -> Result<GenreLookup, String> {
+pub async fn look_up_genres(req: GenreLookupRequest) -> Result<GenreLookup, Message> {
     tauri::async_runtime::spawn_blocking(move || {
         let cache_dir = expand_tilde(&req.cache_file).with_file_name("genres");
         let found = find_genres_cached(
@@ -104,38 +106,38 @@ pub async fn look_up_genres(req: GenreLookupRequest) -> Result<GenreLookup, Stri
             Err(e) => GenreLookup {
                 genres: Vec::new(),
                 from_artist: false,
-                message: Some(e.to_string()),
+                message: Some(e.into_message()),
                 service_failed,
             },
         }
     })
     .await
-    .map_err(|e| format!("Genre lookup failed: {e}"))
+    .map_err(|e| msg!("backend.error.crashed", reason = raw(e)))
 }
 
 #[tauri::command]
-pub async fn look_up_lyrics(req: LyricsLookupRequest) -> Result<LyricsLookup, String> {
+pub async fn look_up_lyrics(req: LyricsLookupRequest) -> Result<LyricsLookup, Message> {
     tauri::async_runtime::spawn_blocking(move || look_up_lyrics_impl(req, &Lrclib))
         .await
-        .map_err(|e| format!("Lyrics lookup failed: {e}"))?
+        .map_err(|e| msg!("backend.error.crashed", reason = raw(e)))?
 }
 
 fn look_up_lyrics_impl(
     req: LyricsLookupRequest,
     catalog: &dyn LyricsCatalog,
-) -> Result<LyricsLookup, String> {
+) -> Result<LyricsLookup, Message> {
     let dir = expand_tilde(&req.parent_folder).join(&req.folder);
     if !is_plain_name(&req.folder) || !dir.is_dir() {
-        return Err(format!("Invalid folder: {dir:?}"));
+        return Err(msg!("backend.error.invalidFolder", path = &dir));
     }
     let cache_dir = expand_tilde(&req.cache_file).with_file_name("lyrics");
 
     let mut found = BTreeMap::new();
-    let (mut timed, mut plain, mut instrumental, mut missing) = (0, 0, 0, 0);
+    let (mut timed, mut plain, mut instrumental, mut missing) = (0usize, 0usize, 0usize, 0usize);
     let mut error = None;
     for track in req.tracks {
         if !is_plain_name(&track.file) {
-            return Err(format!("Invalid file name: {:?}", track.file));
+            return Err(msg!("backend.error.invalidFileName", file = track.file));
         }
         let song = SongQuery {
             seconds: read_duration_seconds(&dir.join(&track.file)),
@@ -162,21 +164,24 @@ fn look_up_lyrics_impl(
     }
 
     let counts = [
-        (timed, "timed"),
-        (plain, "plain"),
-        (instrumental, "instrumental"),
-        (missing, "not found"),
+        (timed, msg!("backend.lyrics.timed", count = timed)),
+        (plain, msg!("backend.lyrics.plain", count = plain)),
+        (
+            instrumental,
+            msg!("backend.lyrics.instrumental", count = instrumental),
+        ),
+        (missing, msg!("backend.lyrics.notFound", count = missing)),
     ];
-    let mut parts: Vec<String> = counts
-        .iter()
+    let mut parts: Vec<Message> = counts
+        .into_iter()
         .filter(|(count, _)| *count > 0)
-        .map(|(count, name)| format!("{count} {name}"))
+        .map(|(_, message)| message)
         .collect();
     let service_failed = error.is_some();
     parts.extend(error);
     Ok(LyricsLookup {
         found,
-        message: parts.join(", "),
+        message: msg!("backend.lyrics.summary", parts = parts),
         service_failed,
     })
 }
@@ -231,13 +236,19 @@ mod tests {
             (files, answer.message, answer.service_failed)
         };
         let one = || vec!["One.mp3".to_owned()];
+        let plain = || msg!("backend.lyrics.plain", count = 1usize);
+        let summary = |second| msg!("backend.lyrics.summary", parts = vec![plain(), second]);
         assert_eq!(
             look_up(&["One", "Two"]),
-            (one(), "1 plain, 1 not found".to_owned(), false)
+            (
+                one(),
+                summary(msg!("backend.lyrics.notFound", count = 1usize)),
+                false
+            )
         );
         assert_eq!(
             look_up(&["One", "Offline", "Two"]),
-            (one(), "1 plain, offline".to_owned(), true)
+            (one(), summary(msg!("backend.text", text = "offline")), true)
         );
         std::fs::remove_dir_all(&root).unwrap();
     }

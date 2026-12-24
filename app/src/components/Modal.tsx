@@ -1,4 +1,5 @@
 import { useEffect, useId, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
 import styles from "./Modal.module.css";
 
 export interface ModalProps {
@@ -17,6 +18,7 @@ export function Modal({
   confirm,
   children,
 }: ModalProps) {
+  const { t } = useTranslation();
   const titleId = useId();
 
   useEffect(() => {
@@ -55,7 +57,7 @@ export function Modal({
             type="button"
             className={styles.closeBtn}
             onClick={onClose}
-            aria-label="Close modal"
+            aria-label={t("common.closeDialog")}
           >
             ×
           </button>
@@ -70,7 +72,7 @@ export function Modal({
               className={styles.secondaryBtn}
               onClick={onClose}
             >
-              Cancel
+              {t("common.cancel")}
             </button>
           )}
           <button
@@ -78,7 +80,7 @@ export function Modal({
             className={styles.primaryBtn}
             onClick={confirm ? confirm.onConfirm : onClose}
           >
-            {confirm ? confirm.label : "Got it"}
+            {confirm ? confirm.label : t("common.gotIt")}
           </button>
         </footer>
       </div>

@@ -1,6 +1,8 @@
 import { useId, useState, type FormEvent } from "react";
+import { Trans, useTranslation } from "react-i18next";
 import { checkTagRule } from "../api/musicVarnisher.ts";
 import type { TagRule } from "../types/musicVarnisher.ts";
+import { errorText, translate, type Text } from "../i18n/message.ts";
 import listStyles from "./WordListSetting.module.css";
 import styles from "./TagRulesSetting.module.css";
 
@@ -8,6 +10,8 @@ export interface TagRulesSettingProps {
   rules: TagRule[];
   onChange: (rules: TagRule[]) => void;
 }
+
+const EXAMPLE = String.raw`https?://(?!musicbrainz\.org)`;
 
 function sameRule(a: TagRule, b: TagRule): boolean {
   return (
@@ -17,10 +21,12 @@ function sameRule(a: TagRule, b: TagRule): boolean {
 
 /** Rules for tags the user doesn't want in their songs. */
 export function TagRulesSetting({ rules, onChange }: TagRulesSettingProps) {
+  const { t } = useTranslation();
+  const components = { code: <code /> };
   const headingId = useId();
   const [frame, setFrame] = useState<string>("");
   const [pattern, setPattern] = useState<string>("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Text | null>(null);
   const [isChecking, setIsChecking] = useState<boolean>(false);
 
   const rule = { frame: frame.trim(), pattern };
@@ -38,7 +44,7 @@ export function TagRulesSetting({ rules, onChange }: TagRulesSettingProps) {
       setPattern("");
       setError(null);
     } catch (err) {
-      setError(String(err));
+      setError(errorText(err));
     } finally {
       setIsChecking(false);
     }
@@ -47,42 +53,32 @@ export function TagRulesSetting({ rules, onChange }: TagRulesSettingProps) {
   return (
     <section className={listStyles.section} aria-labelledby={headingId}>
       <h2 id={headingId} className={listStyles.heading}>
-        Unwanted tags
+        {t("settings.tagRules.title")}
       </h2>
       <div className={listStyles.description}>
+        <p>{t("settings.tagRules.description")}</p>
         <p>
-          Tags that are removed from the songs. A rule names a tag and a
-          regular expression: when the text of the tag contains a match, the
-          whole tag is removed. An empty expression removes the tag always.
-          Changes apply the next time you click Calculate Changes or Check
-          library.
+          <Trans
+            t={t}
+            i18nKey="settings.tagRules.tags"
+            values={{ description: t("settings.tagRules.descriptionPart") }}
+            components={components}
+          />
         </p>
         <p>
-          Tags: text tags like <code>TCON</code> or <code>TSSE</code>,{" "}
-          <code>TXXX:&lt;description&gt;</code>, <code>COMM</code>,{" "}
-          <code>USLT</code>, link tags like <code>WOAS</code>,{" "}
-          <code>WXXX:&lt;description&gt;</code>, and <code>ID3v1</code> for the
-          old tag at the end of the file.
-        </p>
-        <p>
-          The expression is a full regular expression, so anything from a
-          plain word to lookarounds works. It is searched for anywhere in the
-          text, and <code>(?i)</code> at the start ignores case. For example{" "}
-          <code>COMM</code> with <code>https?://(?!musicbrainz\.org)</code>{" "}
-          removes comments with any link except a MusicBrainz one.
+          <Trans
+            t={t}
+            i18nKey="settings.tagRules.expression"
+            values={{ example: EXAMPLE }}
+            components={components}
+          />
         </p>
         <p className={styles.warning}>
-          Nothing is protected. Music Varnisher writes these tags itself, so a
-          rule for them removes what it writes: <code>TPE1</code> artist,{" "}
-          <code>TALB</code> album, <code>TIT2</code> title, <code>TRCK</code>{" "}
-          track number, <code>USLT</code> lyrics, <code>TCON</code> genres, and the volume
-          tags{" "}
-          <code>TXXX:REPLAYGAIN_ALBUM_GAIN</code>,{" "}
-          <code>TXXX:REPLAYGAIN_ALBUM_PEAK</code>,{" "}
-          <code>TXXX:REPLAYGAIN_TRACK_GAIN</code> and{" "}
-          <code>TXXX:REPLAYGAIN_TRACK_PEAK</code>. The cover{" "}
-          (<code>APIC</code>) and timed lyrics (<code>SYLT</code>) can't be
-          removed by a rule.
+          <Trans
+            t={t}
+            i18nKey="settings.tagRules.ownTags"
+            components={components}
+          />
         </p>
       </div>
 
@@ -92,14 +88,17 @@ export function TagRulesSetting({ rules, onChange }: TagRulesSettingProps) {
             <li key={`${r.frame}\0${r.pattern}`} className={styles.rule}>
               <code className={styles.frame}>{r.frame}</code>
               <code className={styles.pattern}>
-                {r.pattern || "(always)"}
+                {r.pattern || t("settings.tagRules.always")}
               </code>
               <button
                 type="button"
                 className={listStyles.removeBtn}
                 onClick={() => onChange(rules.filter((o) => !sameRule(o, r)))}
-                aria-label={`Remove the rule ${r.frame} ${r.pattern}`}
-                title="Remove this rule"
+                aria-label={t("settings.tagRules.removeRuleNamed", {
+                  tag: r.frame,
+                  pattern: r.pattern,
+                })}
+                title={t("settings.tagRules.removeRule")}
               >
                 ×
               </button>
@@ -108,7 +107,7 @@ export function TagRulesSetting({ rules, onChange }: TagRulesSettingProps) {
         </ul>
       ) : (
         <p className={listStyles.description}>
-          There are no rules, so no tag is removed.
+          {t("settings.tagRules.empty")}
         </p>
       )}
 
@@ -121,8 +120,8 @@ export function TagRulesSetting({ rules, onChange }: TagRulesSettingProps) {
             setFrame(e.target.value);
             setError(null);
           }}
-          placeholder="Tag, e.g. COMM"
-          aria-label="Tag of the new rule"
+          placeholder={t("settings.tagRules.tagPlaceholder")}
+          aria-label={t("settings.tagRules.tagLabel")}
         />
         <input
           className={`${listStyles.input} ${styles.patternInput}`}
@@ -132,18 +131,18 @@ export function TagRulesSetting({ rules, onChange }: TagRulesSettingProps) {
             setPattern(e.target.value);
             setError(null);
           }}
-          placeholder="Regular expression, empty for always"
-          aria-label="Regular expression of the new rule"
+          placeholder={t("settings.tagRules.patternPlaceholder")}
+          aria-label={t("settings.tagRules.patternLabel")}
           spellCheck={false}
         />
         <button type="submit" className={listStyles.btn} disabled={!canAdd}>
-          Add rule
+          {t("settings.tagRules.add")}
         </button>
-        {isDuplicate && <span>This rule is already there.</span>}
+        {isDuplicate && <span>{t("settings.tagRules.duplicate")}</span>}
       </form>
       {error && (
         <p className={styles.error} role="alert">
-          {error}
+          {translate(t, error)}
         </p>
       )}
     </section>

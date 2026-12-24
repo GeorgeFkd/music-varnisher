@@ -12,6 +12,8 @@ use music_varnisher::backend::cover::load_cover;
 use music_varnisher::backend::id3_wrapper::{TagChanges, write_tag_changes};
 use music_varnisher::backend::lyrics::load_lyrics;
 use music_varnisher::backend::video_list::{OfficialVideo, update_video_list};
+use music_varnisher::message::{Message, raw};
+use music_varnisher::msg;
 use music_varnisher::paths::{
     check_destination_outside_library, expand_tilde, is_plain_name, resolve_path,
 };
@@ -27,58 +29,58 @@ const PROGRESS_EVENT: &str = "repair-progress";
 pub async fn check_library(
     app: tauri::AppHandle,
     req: CheckLibraryRequest,
-) -> Result<LibraryCheck, String> {
+) -> Result<LibraryCheck, Message> {
     tauri::async_runtime::spawn_blocking(move || {
         check_library_impl(req, |progress| {
             let _ = app.emit(PROGRESS_EVENT, progress);
         })
     })
     .await
-    .map_err(|e| format!("Checking the library failed: {e}"))?
+    .map_err(|e| msg!("backend.error.crashed", reason = raw(e)))?
 }
 
 /// Checks one folder again after the user decided something about it.
 #[tauri::command]
-pub async fn check_library_folder(req: CheckFolderRequest) -> Result<FolderReport, String> {
+pub async fn check_library_folder(req: CheckFolderRequest) -> Result<FolderReport, Message> {
     tauri::async_runtime::spawn_blocking(move || {
         if !is_plain_name(&req.folder) {
-            return Err(format!("Invalid folder name: {:?}", req.folder));
+            return Err(msg!("backend.error.invalidFolder", path = req.folder));
         }
         let dir = expand_tilde(&req.library_folder).join(&req.folder);
         check_folder(&dir, &req.decisions, &req.check_options()?)
             .map(|repair| repair.report)
-            .map_err(|e| format!("Cannot read {dir:?}: {e}"))
+            .map_err(|e| msg!("backend.error.cannotRead", path = &dir, reason = raw(e)))
     })
     .await
-    .map_err(|e| format!("Checking the folder failed: {e}"))?
+    .map_err(|e| msg!("backend.error.crashed", reason = raw(e)))?
 }
 
 #[tauri::command]
 pub async fn create_repaired_copy(
     app: tauri::AppHandle,
     req: RepairRequest,
-) -> Result<RepairResult, String> {
+) -> Result<RepairResult, Message> {
     tauri::async_runtime::spawn_blocking(move || {
         create_repaired_copy_impl(req, |progress| {
             let _ = app.emit(PROGRESS_EVENT, progress);
         })
     })
     .await
-    .map_err(|e| format!("Creating the repaired copy failed: {e}"))?
+    .map_err(|e| msg!("backend.error.crashed", reason = raw(e)))?
 }
 
 #[tauri::command]
 pub async fn repair_in_place(
     app: tauri::AppHandle,
     req: RepairRequest,
-) -> Result<InPlaceResult, String> {
+) -> Result<InPlaceResult, Message> {
     tauri::async_runtime::spawn_blocking(move || {
         repair_in_place_impl(req, |progress| {
             let _ = app.emit(PROGRESS_EVENT, progress);
         })
     })
     .await
-    .map_err(|e| format!("Repairing the library failed: {e}"))?
+    .map_err(|e| msg!("backend.error.crashed", reason = raw(e)))?
 }
 
 struct CopyJob {
@@ -98,9 +100,10 @@ struct Contents {
     bytes: u64,
 }
 
-fn list_contents(root: &Path, relative: &Path, found: &mut Contents) -> Result<(), String> {
+fn list_contents(root: &Path, relative: &Path, found: &mut Contents) -> Result<(), Message> {
     let dir = root.join(relative);
-    let describe = |e: std::io::Error| format!("Cannot read {dir:?}: {e}");
+    let describe =
+        |e: std::io::Error| msg!("backend.error.cannotRead", path = &dir, reason = raw(e));
     let mut entries = fs::read_dir(&dir)
         .and_then(|entries| entries.collect::<Result<Vec<_>, _>>())
         .map_err(describe)?;
@@ -121,27 +124,27 @@ fn list_contents(root: &Path, relative: &Path, found: &mut Contents) -> Result<(
     Ok(())
 }
 
-fn open_library(folder: &str) -> Result<(PathBuf, Contents), String> {
+fn open_library(folder: &str) -> Result<(PathBuf, Contents), Message> {
     let library = expand_tilde(folder.trim());
     if folder.trim().is_empty() || !library.is_dir() {
-        return Err(format!("Invalid library folder: {folder:?}"));
+        return Err(msg!("backend.error.invalidLibrary", path = folder));
     }
     let mut contents = Contents::default();
     list_contents(&library, Path::new(""), &mut contents)?;
     Ok((library, contents))
 }
 
-fn copy_name(library: &Path) -> Result<String, String> {
+fn copy_name(library: &Path) -> Result<String, Message> {
     let name = library
         .file_name()
-        .ok_or_else(|| format!("{library:?} can't be used as a library folder"))?;
+        .ok_or_else(|| msg!("backend.error.invalidLibrary", path = library))?;
     Ok(format!("{} (repaired)", name.to_string_lossy()))
 }
 
 pub fn check_library_impl(
     req: CheckLibraryRequest,
     mut on_progress: impl FnMut(ExecuteProgress),
-) -> Result<LibraryCheck, String> {
+) -> Result<LibraryCheck, Message> {
     let (library, contents) = open_library(&req.library_folder)?;
 
     let top_level: Vec<String> = contents
@@ -156,12 +159,12 @@ pub fn check_library_impl(
         on_progress(ExecuteProgress {
             current,
             total,
-            message: format!("Checking {name}..."),
+            message: msg!("backend.progress.checking", name = &name),
         });
         let dir = library.join(&name);
         let decisions = req.decisions.get(&name).cloned().unwrap_or_default();
         let repair = check_folder(&dir, &decisions, &req.check_options()?)
-            .map_err(|e| format!("Cannot read {dir:?}: {e}"))?;
+            .map_err(|e| msg!("backend.error.cannotRead", path = &dir, reason = raw(e)))?;
         if repair.report.track_count > 0 {
             folders.push(CheckedFolder {
                 name,
@@ -172,7 +175,7 @@ pub fn check_library_impl(
     on_progress(ExecuteProgress {
         current: total,
         total,
-        message: "Library checked.".to_owned(),
+        message: msg!("backend.progress.checked"),
     });
 
     Ok(LibraryCheck {
@@ -196,32 +199,36 @@ fn plan_repair(
     library: &Path,
     contents: &Contents,
     req: &RepairRequest,
-) -> Result<RepairPlan, String> {
+) -> Result<RepairPlan, Message> {
     let mut repairs: HashMap<PathBuf, TrackRepair> = HashMap::new();
     let mut repaired_folders = 0;
     let mut unrepaired_folders = Vec::new();
     for (folder, decisions) in &req.decisions {
         if !is_plain_name(folder) {
-            return Err(format!("Invalid folder name: {folder:?}"));
+            return Err(msg!("backend.error.invalidFolder", path = folder));
         }
         // Not a link, which could lead to files outside of the library
         if !contents.dirs.iter().any(|d| d == Path::new(folder)) {
-            return Err(format!("{folder:?} is gone, check the library again."));
+            return Err(msg!("backend.error.folderGone", folder = folder));
         }
         let repair = check_folder(&library.join(folder), decisions, &req.check_options()?)
-            .map_err(|e| format!("Cannot read {folder:?}, check the library again: {e}"))?;
+            .map_err(|e| msg!("backend.error.cannotRead", path = folder, reason = raw(e)))?;
         let fixes = &repair.report.fixes;
         if fixes.iter().any(|f| f.enabled) {
             repaired_folders += 1;
         }
         let covers = fixes.iter().filter_map(|f| f.cover.as_ref());
         if let Some(problem) = covers.filter_map(|c| c.problem.as_ref()).next() {
-            return Err(format!("The cover for {folder:?} can't be used: {problem}"));
+            return Err(msg!(
+                "backend.error.cover",
+                folder = folder,
+                reason = problem.clone()
+            ));
         }
         let cover = match &repair.cover {
             Some(cover) => Some(Arc::new(
                 load_cover(&library.join(folder), cover)
-                    .map_err(|e| format!("The cover for {folder:?} can't be used: {e}"))?,
+                    .map_err(|e| msg!("backend.error.cover", folder = folder, reason = e))?,
             )),
             None => None,
         };
@@ -236,12 +243,15 @@ fn plan_repair(
             }
             if let Some(found) = &track.lyrics {
                 let lyrics = load_lyrics(found).map_err(|e| {
-                    format!("The lyrics for {:?} can't be used: {e}", track.file_name)
+                    msg!("backend.error.lyrics", file = &track.file_name, reason = e)
                 })?;
                 track.tags.lyrics = Some(lyrics);
             }
             if !is_plain_name(&track.target_name) {
-                return Err(format!("Invalid file name: {:?}", track.target_name));
+                return Err(msg!(
+                    "backend.error.invalidFileName",
+                    file = track.target_name
+                ));
             }
             repairs.insert(Path::new(folder).join(&track.file_name), track);
         }
@@ -264,7 +274,7 @@ fn plan_repair(
             None => file.clone(),
         };
         if !seen_targets.insert(target.clone()) {
-            return Err(format!("Two files would be written to {target:?}"));
+            return Err(msg!("backend.error.sameTarget", path = &target));
         }
         videos.extend(
             repair
@@ -311,14 +321,14 @@ fn as_video(repair: &TrackRepair, target: &Path) -> OfficialVideo {
 pub fn create_repaired_copy_impl(
     req: RepairRequest,
     mut on_progress: impl FnMut(ExecuteProgress),
-) -> Result<RepairResult, String> {
+) -> Result<RepairResult, Message> {
     // Pass 1: work out and validate everything. Nothing is written until all of it passes.
     let (library, contents) = open_library(&req.library_folder)?;
     let parent = expand_tilde(req.destination_folder.trim());
     if req.destination_folder.trim().is_empty() || !parent.is_dir() {
-        return Err(format!(
-            "Invalid folder for the copy: {:?}",
-            req.destination_folder
+        return Err(msg!(
+            "backend.error.invalidCopyFolder",
+            path = req.destination_folder
         ));
     }
     let name = copy_name(&library)?;
@@ -327,7 +337,7 @@ pub fn create_repaired_copy_impl(
     check_destination_outside_library(&library, &copy)?;
     for path in [&copy, &partial] {
         if path.symlink_metadata().is_ok() {
-            return Err(format!("{path:?} already exists. Move or delete it first."));
+            return Err(msg!("backend.error.copyExists", path = path));
         }
     }
 
@@ -340,8 +350,10 @@ pub fn create_repaired_copy_impl(
 
     // Pass 2: write into a folder with another name, so an incomplete copy can't be
     // mistaken for a complete one. create_dir fails if it exists, so it is always ours.
-    let library_root = resolve_path(&library).map_err(|e| e.to_string())?;
-    let partial_root = resolve_path(&partial).map_err(|e| e.to_string())?;
+    let library_root = resolve_path(&library)
+        .map_err(|e| msg!("backend.error.cannotRead", path = &library, reason = raw(e)))?;
+    let partial_root = resolve_path(&partial)
+        .map_err(|e| msg!("backend.error.cannotRead", path = &partial, reason = raw(e)))?;
     assert!(
         !partial_root.starts_with(&library_root),
         "refusing to write inside the library: {partial_root:?}"
@@ -352,14 +364,26 @@ pub fn create_repaired_copy_impl(
     let official_videos = videos.len();
     let list_file = expand_tilde(req.official_videos_file.trim());
     update_video_list(&list_file, videos, &HashMap::new())?;
-    fs::create_dir(&partial).map_err(|e| format!("Cannot create {partial:?}: {e}"))?;
+    fs::create_dir(&partial).map_err(|e| {
+        msg!(
+            "backend.error.cannotCreate",
+            path = &partial,
+            reason = raw(e)
+        )
+    })?;
     let written = write_copy(&partial, &contents.dirs, &jobs, &mut on_progress).and_then(|()| {
-        fs::rename(&partial, &copy).map_err(|e| format!("Cannot create {copy:?}: {e}"))
+        fs::rename(&partial, &copy)
+            .map_err(|e| msg!("backend.error.cannotCreate", path = &copy, reason = raw(e)))
     });
     if let Err(error) = written {
         return Err(match fs::remove_dir_all(&partial) {
-            Ok(()) => format!("{error}. The incomplete copy was removed."),
-            Err(e) => format!("{error}. The incomplete copy {partial:?} is still there: {e}"),
+            Ok(()) => msg!("backend.error.copyRemoved", reason = error),
+            Err(e) => msg!(
+                "backend.error.copyLeft",
+                reason = error,
+                path = &partial,
+                problem = raw(e)
+            ),
         });
     }
 
@@ -381,7 +405,7 @@ pub fn create_repaired_copy_impl(
 pub fn repair_in_place_impl(
     req: RepairRequest,
     mut on_progress: impl FnMut(ExecuteProgress),
-) -> Result<InPlaceResult, String> {
+) -> Result<InPlaceResult, Message> {
     let (library, contents) = open_library(&req.library_folder)?;
     let mut plan = plan_repair(&library, &contents, &req)?;
     for video in &mut plan.videos {
@@ -408,7 +432,7 @@ pub fn repair_in_place_impl(
         .collect();
     let list_file = expand_tilde(req.official_videos_file.trim());
     update_video_list(&list_file, plan.videos, &renamed)
-        .map_err(|e| format!("{e}. Nothing was changed."))?;
+        .map_err(|e| msg!("backend.error.nothingChanged", reason = e))?;
 
     let mut result = InPlaceResult {
         path: library.to_string_lossy().into_owned(),
@@ -423,11 +447,15 @@ pub fn repair_in_place_impl(
         on_progress(ExecuteProgress {
             current: result.changed_files,
             total,
-            message: format!("Repairing {name}..."),
+            message: msg!("backend.progress.repairing", name = name.as_ref()),
         });
         if let Err(e) = repair_folder_in_place(folder, jobs) {
             result.repaired_folders = done;
-            result.error = Some(format!("Stopped at {name:?}: {e}"));
+            result.error = Some(msg!(
+                "backend.error.stoppedAt",
+                folder = name.as_ref(),
+                reason = e
+            ));
             return Ok(result);
         }
         result.changed_files += jobs.len();
@@ -435,15 +463,20 @@ pub fn repair_in_place_impl(
     on_progress(ExecuteProgress {
         current: total,
         total,
-        message: "Library repaired.".to_owned(),
+        message: msg!("backend.progress.repaired"),
     });
     Ok(result)
 }
 
-fn repair_folder_in_place(folder: &Path, jobs: &[CopyJob]) -> Result<(), String> {
+fn repair_folder_in_place(folder: &Path, jobs: &[CopyJob]) -> Result<(), Message> {
     for job in jobs.iter().filter(|j| !j.tags.is_empty()) {
-        replace_with_tagged(folder, job)
-            .map_err(|e| format!("cannot write the tags of {:?}: {e}", job.source))?;
+        replace_with_tagged(folder, job).map_err(|e| {
+            msg!(
+                "backend.reason.cannotTag",
+                path = &job.source,
+                reason = Message::from_error(e)
+            )
+        })?;
     }
     let renames = jobs
         .iter()
@@ -473,7 +506,7 @@ fn replace_with_tagged(folder: &Path, job: &CopyJob) -> Result<(), Box<dyn std::
 }
 
 /// Renames files in an order where no name is still in use, e.g. if tracks swap numbers.
-fn rename_all(folder: &Path, mut pending: Vec<(PathBuf, PathBuf)>) -> Result<(), String> {
+fn rename_all(folder: &Path, mut pending: Vec<(PathBuf, PathBuf)>) -> Result<(), Message> {
     while !pending.is_empty() {
         let in_use: HashSet<PathBuf> = pending.iter().map(|(from, _)| from.clone()).collect();
         let (blocked, free): (Vec<_>, Vec<_>) =
@@ -499,14 +532,25 @@ fn rename_all(folder: &Path, mut pending: Vec<(PathBuf, PathBuf)>) -> Result<(),
 }
 
 /// `fs::rename` would silently replace an existing file.
-fn rename_file(from: &Path, to: &Path) -> Result<(), String> {
+fn rename_file(from: &Path, to: &Path) -> Result<(), Message> {
     // Where case is ignored, "song.mp3" already exists when renaming it to "Song.mp3"
     let only_case_differs =
         from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase();
     if to.symlink_metadata().is_ok() && !only_case_differs {
-        return Err(format!("cannot rename {from:?}, {to:?} already exists"));
+        return Err(msg!(
+            "backend.reason.renameTargetExists",
+            from = from,
+            to = to
+        ));
     }
-    fs::rename(from, to).map_err(|e| format!("cannot rename {from:?} to {to:?}: {e}"))
+    fs::rename(from, to).map_err(|e| {
+        msg!(
+            "backend.reason.cannotRename",
+            from = from,
+            to = to,
+            reason = raw(e)
+        )
+    })
 }
 
 fn write_copy(
@@ -514,10 +558,11 @@ fn write_copy(
     dirs: &[PathBuf],
     jobs: &[CopyJob],
     on_progress: &mut impl FnMut(ExecuteProgress),
-) -> Result<(), String> {
+) -> Result<(), Message> {
     for dir in dirs {
         let dir = root.join(dir);
-        fs::create_dir(&dir).map_err(|e| format!("Cannot create {dir:?}: {e}"))?;
+        fs::create_dir(&dir)
+            .map_err(|e| msg!("backend.error.cannotCreate", path = &dir, reason = raw(e)))?;
     }
     let total = jobs.len();
     let mut last_folder = None;
@@ -529,16 +574,21 @@ fn write_copy(
             on_progress(ExecuteProgress {
                 current,
                 total,
-                message: format!("Copying {name}..."),
+                message: msg!("backend.progress.copying", name = name.as_ref()),
             });
         }
-        copy_file(job, &root.join(&job.target))
-            .map_err(|e| format!("Copying {:?} failed: {e}", job.source))?;
+        copy_file(job, &root.join(&job.target)).map_err(|e| {
+            msg!(
+                "backend.error.copyingFailed",
+                path = &job.source,
+                reason = Message::from_error(e)
+            )
+        })?;
     }
     on_progress(ExecuteProgress {
         current: total,
         total,
-        message: "Repaired copy created.".to_owned(),
+        message: msg!("backend.progress.copyCreated"),
     });
     Ok(())
 }
@@ -939,7 +989,7 @@ mod tests {
         // Appears after everything was validated
         let in_the_way = library.join("Fine/T001-One.mp3");
         let result = repair_in_place_impl(req, |progress| {
-            if progress.message.contains("Fine") {
+            if progress.message.to_string().contains("Fine") {
                 fs::write(&in_the_way, b"other").unwrap();
             }
         })

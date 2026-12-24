@@ -2,6 +2,8 @@
 //! can show the results as they arrive and stop at any time.
 
 use music_varnisher::backend::loudness::{MeasuredGain, measure_album};
+use music_varnisher::message::{Message, raw};
+use music_varnisher::msg;
 use music_varnisher::paths::{expand_tilde, get_only_audio_files, is_plain_name};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,14 +18,14 @@ pub async fn measure_volume(
     owner: String,
     parent_folder: String,
     folder: String,
-) -> Result<Option<MeasuredGain>, String> {
+) -> Result<Option<MeasuredGain>, Message> {
     let stop = Arc::new(AtomicBool::new(false));
     STOPS.lock().unwrap().insert(owner, stop.clone());
     tauri::async_runtime::spawn_blocking(move || {
         measure_volume_impl(&parent_folder, &folder, &stop)
     })
     .await
-    .map_err(|e| format!("Measuring failed: {e}"))?
+    .map_err(|e| msg!("backend.error.crashed", reason = raw(e)))?
 }
 
 /// Stops what `owner` is measuring, after the songs that are being decoded at the moment.
@@ -38,10 +40,10 @@ fn measure_volume_impl(
     parent_folder: &str,
     folder: &str,
     stop: &AtomicBool,
-) -> Result<Option<MeasuredGain>, String> {
+) -> Result<Option<MeasuredGain>, Message> {
     let dir = expand_tilde(parent_folder).join(folder);
     if !is_plain_name(folder) || !dir.is_dir() {
-        return Err(format!("Invalid folder: {dir:?}"));
+        return Err(msg!("backend.error.invalidFolder", path = &dir));
     }
     let names: Vec<String> = get_only_audio_files(&dir)
         .iter()

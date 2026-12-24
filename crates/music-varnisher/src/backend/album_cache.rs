@@ -9,12 +9,14 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
     backend::album_lookup::{
         LookupError, MusicCatalog, TrackQuery, find_album, pick_tracks_to_search,
     },
+    message::{Message, raw},
+    msg,
     paths::write_atomically,
 };
 
@@ -35,15 +37,29 @@ struct CacheFile {
 struct CachedLookup {
     /// `None` if the tracks don't belong to any album
     album: Option<String>,
-    #[serde(default)]
-    reason: Option<String>,
+    #[serde(default, deserialize_with = "read_reason")]
+    reason: Option<Message>,
     looked_up_at: u64,
+}
+
+/// Older versions saved the English text, which can't be translated.
+fn read_reason<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Message>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Message(Message),
+        Old(#[allow(dead_code)] String),
+    }
+    Ok(match Option::<Saved>::deserialize(deserializer)? {
+        Some(Saved::Message(message)) => Some(message),
+        Some(Saved::Old(_)) | None => None,
+    })
 }
 
 pub struct CachedResult {
     pub album: Result<String, LookupError>,
     /// The cache is optional, so a problem with it doesn't make the lookup fail.
-    pub cache_problem: Option<String>,
+    pub cache_problem: Option<Message>,
 }
 
 /// The same as `find_album`, but looks into the file first and adds new results to it.
@@ -68,7 +84,7 @@ pub fn find_album_cached(
             if let Some(entry) = cache.albums.get(&key).filter(|e| is_valid(e, now)) {
                 let album = entry.album.clone().ok_or_else(|| {
                     let reason = entry.reason.clone();
-                    LookupError::NoMatch(reason.unwrap_or("no album was found".to_owned()))
+                    LookupError::NoMatch(reason.unwrap_or_else(|| msg!("backend.reason.noAlbum")))
                 });
                 return CachedResult {
                     album,
@@ -113,26 +129,31 @@ fn cache_key(tracks: &[TrackQuery], tracks_in_folder: usize) -> String {
     format!("{tracks_in_folder} tracks: {}", searched.join(" | "))
 }
 
-fn read_cache(path: &Path) -> Result<CacheFile, String> {
+fn read_cache(path: &Path) -> Result<CacheFile, Message> {
     if !path.is_absolute() {
-        return Err(format!("The album cache needs a complete path: {path:?}"));
+        return Err(msg!("backend.cache.needsCompletePath", path = path));
     }
     match fs::read_to_string(path) {
         Ok(text) => serde_json::from_str(&text)
-            .map_err(|e| format!("The album cache {path:?} is not valid, so it is not used: {e}")),
+            .map_err(|e| msg!("backend.cache.invalid", path = path, reason = raw(e))),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(CacheFile::default()),
-        Err(e) => Err(format!("Cannot read the album cache {path:?}: {e}")),
+        Err(e) => Err(msg!(
+            "backend.cache.cannotRead",
+            path = path,
+            reason = raw(e)
+        )),
     }
 }
 
-fn add_to_cache(path: &Path, key: String, entry: CachedLookup) -> Result<(), String> {
+fn add_to_cache(path: &Path, key: String, entry: CachedLookup) -> Result<(), Message> {
     let _guard = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     // Read again, as another lookup could have finished in the meantime
     let mut cache = read_cache(path)?;
     cache.albums.insert(key, entry);
 
-    let describe = |e: std::io::Error| format!("Cannot save the album cache {path:?}: {e}");
-    let text = serde_json::to_string_pretty(&cache).map_err(|e| e.to_string())?;
+    let describe =
+        |e: std::io::Error| msg!("backend.cache.cannotSave", path = path, reason = raw(e));
+    let text = serde_json::to_string_pretty(&cache).map_err(|e| describe(e.into()))?;
     write_atomically(path, &text).map_err(describe)
 }
 
@@ -235,6 +256,18 @@ mod tests {
         assert!(is_valid(&entry(None), later - 1));
         assert!(!is_valid(&entry(None), later));
         assert!(is_valid(&entry(Some("Album")), later));
+    }
+
+    #[test]
+    fn reasons_of_older_versions_are_dropped() {
+        let read = |reason: &str| {
+            let text = format!(r#"{{"album":null,"reason":{reason},"lookedUpAt":1}}"#);
+            serde_json::from_str::<CachedLookup>(&text).unwrap().reason
+        };
+        assert_eq!(read(r#""none of the tracks were found""#), None);
+        assert_eq!(read("null"), None);
+        let reason = msg!("backend.reason.noTrackFound");
+        assert_eq!(read(&serde_json::to_string(&reason).unwrap()), Some(reason));
     }
 
     #[test]

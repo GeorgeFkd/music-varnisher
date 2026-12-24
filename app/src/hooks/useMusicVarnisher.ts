@@ -11,6 +11,8 @@ import {
   stopMeasuringVolume,
   type FolderScan,
 } from "../api/musicVarnisher.ts";
+import i18n, { applyLanguage } from "../i18n/index.ts";
+import { errorText, message, type Text } from "../i18n/message.ts";
 import { useAlbumLookups } from "./useAlbumLookups.ts";
 import type {
   ExecuteProgress,
@@ -193,10 +195,10 @@ export function useMusicVarnisher() {
   const [overrides, setOverrides] = useState<Record<string, FolderOverride>>({});
   const [plan, setPlan] = useState<Plan | null>(null);
   const [isBusy, setIsBusy] = useState<boolean>(false);
-  const [statusMessage, setStatusMessage] = useState<string>(
-    "Select a music folder and click Calculate Changes to generate a plan."
+  const [statusMessage, setStatusMessage] = useState<Text>(() =>
+    message("library.status.start")
   );
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<Text | null>(null);
   const [reviewGroup, setReviewGroup] = useState<Record<string, boolean>>({});
   const [reviewed, setReviewed] = useState<Record<string, boolean>>({});
   // Tracks whose names changed by marking a folder as reviewed, to be able to undo it
@@ -220,6 +222,9 @@ export function useMusicVarnisher() {
   const [repairUniformNames, setRepairUniformNames] = useState<boolean>(false);
   const [albumCacheFile, setAlbumCacheFile] = useState<string>("");
   const [officialVideosFile, setOfficialVideosFile] = useState<string>("");
+  // Empty for the one of the system
+  const [language, setLanguage] = useState<string>("");
+  useEffect(() => applyLanguage(language), [language]);
   const lookups = useAlbumLookups(albumCacheFile);
   const measuring = useAlbumLookups(
     albumCacheFile,
@@ -239,12 +244,20 @@ export function useMusicVarnisher() {
       const scanResult = await scanMusicFolder(folder);
       setFolderScan(scanResult);
       setStatusMessage(
-        `Scanned ${folder}: ${scanResult.summary.totalMp3s} MP3(s) across ${scanResult.summary.subfolderCount} subfolder(s).`
+        message("library.status.scanned", {
+          folder,
+          files: message("library.scannedFiles", {
+            count: scanResult.summary.totalMp3s,
+          }),
+          folders: message("library.scannedFolders", {
+            count: scanResult.summary.subfolderCount,
+          }),
+        })
       );
     } catch (err) {
       setFolderScan(null);
-      setErrorMessage(String(err));
-      setStatusMessage("Folder scan failed.");
+      setErrorMessage(errorText(err));
+      setStatusMessage(message("library.status.scanFailed"));
     } finally {
       setIsBusy(false);
     }
@@ -278,7 +291,7 @@ export function useMusicVarnisher() {
         setGlobal((prev) => ({ ...prev, noiseWords: defaultNoiseWords }));
         if (error) {
           setErrorMessage(
-            `${error}. Using the default settings. Changes won't be remembered until the file is fixed or deleted and the app is restarted.`
+            message("library.status.configError", { reason: error })
           );
           return;
         }
@@ -289,13 +302,14 @@ export function useMusicVarnisher() {
           setRepairDestinationFolder(config.repairDestinationFolder);
           setRepairUniformNames(config.repairUniformNames);
           setRepairInPlace(config.repairInPlace);
+          setLanguage(config.language);
         }
         setCanSaveConfig(true);
         if (config?.sourceFolder) {
           await scanFolder(config.sourceFolder);
         }
       } catch (err) {
-        if (!cancelled) setErrorMessage(String(err));
+        if (!cancelled) setErrorMessage(errorText(err));
       }
     }
 
@@ -315,8 +329,9 @@ export function useMusicVarnisher() {
       repairInPlace,
       albumCacheFile,
       officialVideosFile,
+      language,
       global,
-    }).catch((err) => setErrorMessage(String(err)));
+    }).catch((err) => setErrorMessage(errorText(err)));
   }, [
     canSaveConfig,
     sourceFolder,
@@ -326,13 +341,14 @@ export function useMusicVarnisher() {
     repairInPlace,
     albumCacheFile,
     officialVideosFile,
+    language,
     global,
   ]);
 
   async function pickSourceFolder() {
     setErrorMessage(null);
     console.log("Going to open file dialog")
-    const selected = await open({ directory: true, title: "Select music folder" });
+    const selected = await open({ directory: true, title: i18n.t("library.selectSource") });
     if (typeof selected !== "string" || selected.length === 0) {
       console.log("Selected is: ", selected);
       return;
@@ -355,7 +371,7 @@ export function useMusicVarnisher() {
     setErrorMessage(null);
     const selected = await open({
       directory: true,
-      title: "Select Destination Folder",
+      title: i18n.t("library.selectDestination"),
     });
     if (typeof selected === "string" && selected.length > 0) {
       setGlobal((prev) => ({ ...prev, destinationFolder: selected }));
@@ -574,7 +590,7 @@ export function useMusicVarnisher() {
 
   async function handleCalculateChanges() {
     if (!sourceFolder) {
-      setErrorMessage("Please select a source music folder first.");
+      setErrorMessage(message("library.status.selectFolderFirst"));
       return;
     }
 
@@ -597,7 +613,7 @@ export function useMusicVarnisher() {
       setReviewed({});
       setRenamedTracks({});
       setStatusMessage(
-        "Plan calculated. Review or edit fields inline before clicking Execute."
+        message("library.status.calculated")
       );
       // Not awaited, so the plan can be reviewed in the meantime
       const subfolders = Object.values(nextPlan.subfolders).sort((a, b) =>
@@ -626,8 +642,8 @@ export function useMusicVarnisher() {
       findMissingLyrics(subfolders.filter((s) => !s.needsReview));
       measureMissingVolumes(subfolders);
     } catch (err) {
-      setErrorMessage(String(err));
-      setStatusMessage("Failed to calculate plan.");
+      setErrorMessage(errorText(err));
+      setStatusMessage(message("library.status.calculateFailed"));
     } finally {
       setIsBusy(false);
     }
@@ -650,8 +666,8 @@ export function useMusicVarnisher() {
       );
       setStatusMessage(result);
     } catch (err) {
-      setErrorMessage(String(err));
-      setStatusMessage("Failed to execute plan.");
+      setErrorMessage(errorText(err));
+      setStatusMessage(message("library.status.executeFailed"));
     } finally {
       setIsBusy(false);
     }
@@ -733,7 +749,10 @@ export function useMusicVarnisher() {
       setRenamedTracks((prev) => ({ ...prev, [folderId]: [] }));
       if (renamed.length > 0) {
         setStatusMessage(
-          `Restored the names of ${renamed.length} track(s) in ${sub.name}.`
+          message("library.status.restored", {
+            count: renamed.length,
+            folder: sub.name,
+          })
         );
       }
       setReviewed((prev) => ({ ...prev, [folderId]: false }));
@@ -768,11 +787,15 @@ export function useMusicVarnisher() {
       findMissingLyrics([{ ...sub, tracks }]);
       if (renamed.length > 0) {
         setStatusMessage(
-          `Removed "${sub.artist}" from ${renamed.length} track(s) in ${sub.name}.`
+          message("library.status.artistRemoved", {
+            count: renamed.length,
+            artist: sub.artist,
+            folder: sub.name,
+          })
         );
       }
     } catch (err) {
-      setErrorMessage(String(err));
+      setErrorMessage(errorText(err));
     }
   }
 
@@ -809,6 +832,8 @@ export function useMusicVarnisher() {
     repairInPlace,
     setRepairInPlace,
     defaultNoiseWords,
+    language,
+    setLanguage,
     pickSourceFolder,
     pickDestinationFolder,
     toggleGlobalPlugin,

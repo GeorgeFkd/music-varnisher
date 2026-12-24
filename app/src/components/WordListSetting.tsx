@@ -1,4 +1,5 @@
 import { useId, useState, type FormEvent, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
 import styles from "./WordListSetting.module.css";
 
 export interface WordListSettingProps {
@@ -16,6 +17,7 @@ export function WordListSetting({
   defaultWords,
   onChange,
 }: WordListSettingProps) {
+  const { t } = useTranslation();
   const headingId = useId();
   const [newWord, setNewWord] = useState<string>("");
 
@@ -50,8 +52,8 @@ export function WordListSetting({
                 type="button"
                 className={styles.removeBtn}
                 onClick={() => onChange(words.filter((other) => other !== w))}
-                aria-label={`Remove ${w}`}
-                title={`Remove ${w}`}
+                aria-label={t("common.remove", { name: w })}
+                title={t("common.remove", { name: w })}
               >
                 ×
               </button>
@@ -59,7 +61,7 @@ export function WordListSetting({
           ))}
         </ul>
       ) : (
-        <p className={styles.description}>The list is empty, nothing is removed.</p>
+        <p className={styles.description}>{t("settings.words.empty")}</p>
       )}
 
       <form className={styles.actions} onSubmit={handleAdd}>
@@ -68,11 +70,11 @@ export function WordListSetting({
           type="text"
           value={newWord}
           onChange={(e) => setNewWord(e.target.value)}
-          placeholder="Add a word or phrase"
-          aria-label={`Add to ${title}`}
+          placeholder={t("settings.words.placeholder")}
+          aria-label={t("settings.words.addTo", { list: title })}
         />
         <button type="submit" className={styles.btn} disabled={!canAdd}>
-          Add
+          {t("settings.words.add")}
         </button>
         <button
           type="button"
@@ -80,10 +82,10 @@ export function WordListSetting({
           onClick={() => onChange(defaultWords)}
           disabled={isDefault}
         >
-          Reset to defaults
+          {t("settings.words.reset")}
         </button>
         {isDuplicate && (
-          <span className={styles.description}>Already in the list.</span>
+          <span className={styles.description}>{t("settings.words.duplicate")}</span>
         )}
       </form>
     </section>

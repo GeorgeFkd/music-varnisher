@@ -1,19 +1,14 @@
-import type { AlbumLookups, LookupKind } from "../hooks/useAlbumLookups";
+import { useTranslation } from "react-i18next";
+import type { AlbumLookups } from "../hooks/useAlbumLookups";
+import { translate } from "../i18n/message";
 import styles from "./LookupProgress.module.css";
-
-const PLURALS: Record<LookupKind, string> = {
-  album: "albums",
-  cover: "covers",
-  lyrics: "lyrics",
-  volume: "volume",
-  genres: "genres",
-};
 
 export interface LookupProgressProps {
   lookups: AlbumLookups;
 }
 
 export function LookupProgress({ lookups }: LookupProgressProps) {
+  const { t } = useTranslation();
   const { progress, problem } = lookups;
   return (
     <>
@@ -21,23 +16,26 @@ export function LookupProgress({ lookups }: LookupProgressProps) {
         <div className={styles.row} role="status">
           <progress value={progress.done} max={progress.total} />
           <span className={styles.text}>
-            {progress.kind === "volume"
-              ? "Measuring the volume of the albums"
-              : `Looking up ${PLURALS[progress.kind]} online`}
-            , {progress.done + 1} of {progress.total}: {progress.folder}
+            {t(`lookup.${progress.kind}.progress`, {
+              current: progress.done + 1,
+              total: progress.total,
+              name: progress.folder,
+            })}
           </span>
           <button
             type="button"
             className={styles.cancelBtn}
             onClick={lookups.cancel}
           >
-            {progress.kind === "volume" ? "Cancel measuring" : "Cancel lookup"}
+            {progress.kind === "volume"
+              ? t("lookup.cancelMeasuring")
+              : t("lookup.cancel")}
           </button>
         </div>
       )}
       {problem && (
         <p className={styles.problem} role="alert">
-          {problem}
+          {translate(t, problem)}
         </p>
       )}
     </>

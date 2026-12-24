@@ -1,3 +1,4 @@
+import { Trans, useTranslation } from "react-i18next";
 import { Modal } from "./Modal";
 
 export interface InfoModalProps {
@@ -6,28 +7,20 @@ export interface InfoModalProps {
 }
 
 export function InfoModal({ isOpen, onClose }: InfoModalProps) {
+  const { t } = useTranslation();
+  const components = { strong: <strong /> };
   return (
-    <Modal title="About Music Varnisher" isOpen={isOpen} onClose={onClose}>
+    <Modal title={t("about.title")} isOpen={isOpen} onClose={onClose}>
       <p>
-        Music Varnisher scans your source folder, builds an editable plan,
-        and applies changes only when you click <strong>Execute</strong>.
+        <Trans t={t} i18nKey="about.intro" components={components} />
       </p>
 
       <ul>
-        <li>
-          <strong>Stable hash IDs:</strong> Subfolders and tracks use
-          deterministic hex IDs derived from relative paths and filenames so
-          edits stay matched across re-scans.
-        </li>
-        <li>
-          <strong>Pinned fields:</strong> Editing a subfolder&apos;s
-          artist or album marks that field as pinned so recalculating the
-          plan will not overwrite your manual value.
-        </li>
-        <li>
-          <strong>Safe preview first:</strong> Nothing is copied, moved, or
-          tagged on disk until you run the calculated plan.
-        </li>
+        {(["ids", "pinned", "preview"] as const).map((point) => (
+          <li key={point}>
+            <Trans t={t} i18nKey={`about.${point}`} components={components} />
+          </li>
+        ))}
       </ul>
     </Modal>
   );

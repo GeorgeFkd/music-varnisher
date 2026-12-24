@@ -12,6 +12,8 @@ use crate::{
         cover::to_cover,
     },
     ids::fnv1a,
+    message::raw,
+    msg,
     paths::write_atomically,
 };
 
@@ -34,14 +36,14 @@ pub fn find_cover_cached(
     retry: bool,
 ) -> Result<PathBuf, LookupError> {
     if !cache_dir.is_absolute() {
-        let message = format!("the folder for covers needs a complete path: {cache_dir:?}");
+        let message = msg!("backend.reason.needsCompletePath", path = cache_dir);
         return Err(LookupError::Catalog(message));
     }
     // Several artists in one tag are separated by a zero byte
     let artist = artist.split('\0').next().unwrap_or_default();
     let key = fnv1a(&format!("{}\0{}", normalize(artist), normalize(album)));
     let path_for = |extension: &str| cache_dir.join(format!("{key:016x}.{extension}"));
-    let not_found = || LookupError::NoMatch(format!("there is no cover for {album:?}"));
+    let not_found = || LookupError::NoMatch(msg!("backend.reason.noCover", album = album));
 
     let cached = ["jpg", "png"].map(path_for);
     if let Some(path) = cached.into_iter().find(|p| p.is_file()) {
@@ -56,12 +58,17 @@ pub fn find_cover_cached(
     }
 
     let save = |path: &Path, data: &[u8]| {
-        write_atomically(path, data)
-            .map_err(|e| LookupError::Catalog(format!("cannot save {path:?}: {e}")))
+        write_atomically(path, data).map_err(|e| {
+            LookupError::Catalog(msg!(
+                "backend.reason.cannotSave",
+                path = path,
+                reason = raw(e)
+            ))
+        })
     };
     let found = catalog
         .find_cover(artist, album)
-        .map_err(|e| LookupError::Catalog(e.to_string()))?;
+        .map_err(LookupError::catalog)?;
     let Some(data) = found else {
         save(&marker, b"")?;
         return Err(not_found());
