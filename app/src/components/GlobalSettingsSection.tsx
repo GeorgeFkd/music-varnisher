@@ -112,14 +112,19 @@ export function GlobalSettingsSection({
               </span>
             </div>
 
-            <label className={styles.checkboxLabel}>
-              <input
-                type="checkbox"
-                checked={isPluginEnabled("track_sorting", true)}
-                onChange={() => onTogglePlugin("track_sorting")}
-              />
-              <span>{t("options.trackSorting")}</span>
-            </label>
+            <div className={styles.actionWithNote}>
+              <label className={styles.checkboxLabel}>
+                <input
+                  type="checkbox"
+                  checked={isPluginEnabled("track_sorting", true)}
+                  onChange={() => onTogglePlugin("track_sorting")}
+                />
+                <span>{t("options.trackSorting")}</span>
+              </label>
+              <span className={styles.helperNote}>
+                {t("options.trackSortingNote")}
+              </span>
+            </div>
 
             <div className={styles.actionWithNote}>
               <label className={styles.checkboxLabel}>

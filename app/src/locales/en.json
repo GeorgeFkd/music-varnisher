@@ -121,6 +121,7 @@
     "albumLookup": "Look up missing albums online",
     "albumLookupNote": "(sends track titles and artists to MusicBrainz, in the background, a few seconds per album)",
     "trackSorting": "Track Sorting",
+    "trackSortingNote": "(renames files to T001-Song.mp3, T002-…, in the order of their track number tags, or of their modification time (mtime) if any number is missing or used twice)",
     "volume": "Even out volume (ReplayGain)",
     "volumeNote": "(adds album volume tags that players like foobar2000, mpv, VLC and Strawberry use; the audio is not changed)",
     "trackVolume": "Also add track volume tags",
