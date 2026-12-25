@@ -304,3 +304,26 @@ export interface RepairResult {
   /** The files are fine, but the list of the Repair page could not be saved */
   listProblem: Message | null;
 }
+
+/** A song that was an official video before its name was cleaned */
+export interface VideoItem {
+  artist: string | null;
+  title: string;
+  album: string | null;
+  file: string;
+  folder: string;
+  /** The file isn't there right now */
+  isGone: boolean;
+}
+
+export interface ReplacementPreview {
+  oldSeconds: number | null;
+  newSeconds: number;
+}
+
+export interface Replaced {
+  /** Where the video version is now */
+  backup: string;
+  /** Things that didn't work, although the song was replaced */
+  notes: Message[];
+}

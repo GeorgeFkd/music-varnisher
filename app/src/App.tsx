@@ -15,7 +15,11 @@ const PAGES: Page[] = ["library", "repair", "settings"];
 export function App() {
   const [page, setPage] = useState<Page>("library");
   const mv = useMusicVarnisher();
-  const missing = useMissing();
+  const missing = useMissing(
+    mv.officialVideosFile,
+    // The source is never changed when copying
+    mv.inPlace ? mv.sourceFolder : mv.global.destinationFolder
+  );
   const library = useLibrary(mv, missing.refreshSoon);
   const { t } = useTranslation();
 
@@ -57,6 +61,8 @@ export function App() {
           <RepairPage
             missing={missing}
             isLocked={library.isBusy}
+            findLyrics={library.isActionOn("lyrics_lookup")}
+            cacheFile={mv.albumCacheFile}
             onFolderChanged={(folder) => void library.folderChanged(folder)}
           />
         </div>

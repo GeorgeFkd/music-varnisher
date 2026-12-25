@@ -4,6 +4,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { currentLyrics, loadLyricsText } from "../api/musicVarnisher.ts";
 import { errorText, translate, type Text } from "../i18n/message.ts";
 import type { MissingItem } from "../types/musicVarnisher.ts";
+import { fileName } from "./albums.ts";
 import { ErrorMessage } from "./ErrorMessage.tsx";
 import styles from "./Missing.module.css";
 
@@ -19,10 +20,6 @@ export interface MissingLyricsProps {
 
 /** A line that starts like "[01:02.34]". Saving decides it with the same rule. */
 const TIMED_LINE = /^\s*\[\s*\d+:\d{1,2}([.:]\d+)?\s*\]/m;
-
-function fileName(path: string): string {
-  return path.split(/[\\/]/).pop() ?? path;
-}
 
 /** One song, with a text box for its lyrics that opens when it is clicked. */
 export function MissingLyrics({
@@ -68,7 +65,7 @@ export function MissingLyrics({
 
   return (
     <li className={styles.song}>
-      <div className={styles.head}>
+      <div className={styles.head} title={fileName(item.path)}>
         <button
           type="button"
           className={styles.titleBtn}
@@ -78,7 +75,6 @@ export function MissingLyrics({
         >
           {title}
         </button>
-        <span className={styles.path}>{fileName(item.path)}</span>
         {onInstrumental && !item.problem && (
           <button
             type="button"

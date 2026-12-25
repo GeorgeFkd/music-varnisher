@@ -175,6 +175,24 @@ pub fn read_cover_data(file: &Path) -> Result<Option<Vec<u8>>, ErrorType> {
     Ok(find_cover(&tag).map(|p| p.data.clone()))
 }
 
+/// What people call a song
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SongNames {
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub title: Option<String>,
+}
+
+/// Quicker than all tags. `None` if there are none or the file can't be read.
+pub fn read_song_names(file: &Path) -> Option<SongNames> {
+    let tag = Tag::read_from_path(file).ok()?;
+    Some(SongNames {
+        artist: tag.artist().map(str::to_owned),
+        album: tag.album().map(str::to_owned),
+        title: tag.title().map(str::to_owned),
+    })
+}
+
 pub struct TrackTags {
     pub artist: Option<String>,
     pub album: Option<String>,
@@ -321,6 +339,57 @@ pub fn write_tag_changes(file: &Path, changes: &TagChanges) -> Result<(), ErrorT
         }
         _ => {}
     }
+    write_tag(&tag, file)
+}
+
+/// What describes the song and its place in the album, not the recording or where it's from
+const KEPT_FRAMES: &[&str] = &[
+    "APIC", "GRP1", "PCNT", "POPM", "TALB", "TCMP", "TCOM", "TCON", "TCOP", "TDAT", "TDOR", "TDRC",
+    "TDRL", "TEXT", "TIT1", "TIT2", "TIT3", "TLAN", "TMOO", "TOLY", "TOPE", "TORY", "TPE1", "TPE2",
+    "TPE3", "TPE4", "TPOS", "TPUB", "TRCK", "TSO2", "TSOA", "TSOC", "TSOP", "TSOT", "TSST", "TYER",
+];
+
+fn is_kept(frame: &id3::Frame) -> bool {
+    const TEXTS: [&str; 4] = ["ARTISTS", "ALBUMARTISTS", "BARCODE", "CATALOGNUMBER"];
+    const START: [&str; 3] = [
+        "MusicBrainz Album",
+        "MusicBrainz Artist",
+        "MusicBrainz Release Group",
+    ];
+    match frame.content().extended_text() {
+        Some(text) => {
+            TEXTS.contains(&text.description.to_uppercase().as_str())
+                || START.iter().any(|s| text.description.starts_with(s))
+        }
+        None => KEPT_FRAMES.contains(&frame.id()),
+    }
+}
+
+/// `file` is another recording of the song `old`: it gets the tags of that one, and loses all
+/// of its own.
+pub fn write_tags_of_replaced(
+    file: &Path,
+    old: &Path,
+    title: &str,
+    lyrics: Option<&Lyrics>,
+) -> Result<(), ErrorType> {
+    let mut tag = Tag::new();
+    match Tag::read_from_path(old) {
+        Ok(old) => {
+            for frame in old.frames().filter(|f| is_kept(f)) {
+                tag.add_frame(frame.clone());
+            }
+        }
+        Err(e) if matches!(e.kind, id3::ErrorKind::NoTag) => {}
+        Err(e) => return Err(e.into()),
+    }
+    if !title.is_empty() {
+        tag.set_title(title);
+    }
+    if let Some(lyrics) = lyrics {
+        set_lyrics(&mut tag, lyrics);
+    }
+    id3::v1::Tag::remove_from_path(file)?;
     write_tag(&tag, file)
 }
 

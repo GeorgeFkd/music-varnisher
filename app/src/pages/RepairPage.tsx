@@ -7,9 +7,11 @@ import {
   saveMissingLyrics,
   setMissingState,
 } from "../api/musicVarnisher";
+import { albumName, byFolder } from "../components/albums";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { MissingGenres } from "../components/MissingGenres";
 import { MissingLyrics } from "../components/MissingLyrics";
+import { OfficialVideos } from "../components/OfficialVideos";
 import styles from "../components/Missing.module.css";
 import type { Missing } from "../hooks/useMissing";
 import type { MissingItem } from "../types/musicVarnisher";
@@ -18,6 +20,9 @@ export interface RepairPageProps {
   missing: Missing;
   /** The library is being written */
   isLocked: boolean;
+  /** Look for lyrics when a video is replaced */
+  findLyrics: boolean;
+  cacheFile: string;
   /** Songs of this folder were changed */
   onFolderChanged: (folder: string) => void;
 }
@@ -26,26 +31,12 @@ function keyOf({ kind, path }: MissingItem): string {
   return `${kind}:${path}`;
 }
 
-/** "Artist – Album", or the name of the folder if they aren't known. */
-function albumName({ artist, album, folder }: MissingItem): string {
-  const names = [artist, album].filter((name) => name);
-  if (!album) return folder.split(/[\\/]/).pop() ?? folder;
-  // Several artists in one tag are separated by a zero byte
-  return names.join(" – ").replaceAll("\0", " / ");
-}
-
-function byFolder(items: MissingItem[]): [string, MissingItem[]][] {
-  const groups = new Map<string, MissingItem[]>();
-  for (const item of items) {
-    groups.set(item.folder, [...(groups.get(item.folder) ?? []), item]);
-  }
-  return [...groups].sort(([a], [b]) => a.localeCompare(b));
-}
-
 /** What wasn't found online, to fill it in by hand. */
 export function RepairPage({
   missing,
   isLocked,
+  findLyrics,
+  cacheFile,
   onFolderChanged,
 }: RepairPageProps) {
   const { t } = useTranslation();
@@ -54,6 +45,30 @@ export function RepairPage({
   const disabled = isLocked || missing.isSaving;
   const isEmpty =
     genres.length + withoutLyrics.length + plainLyrics.length === 0;
+
+  // The lists can be long, so the ones below would be hard to find
+  const sections = [
+    {
+      id: "repair-genres",
+      count: genres.length,
+      title: t("repair.genresTitle", { count: genres.length }),
+    },
+    {
+      id: "repair-lyrics",
+      count: withoutLyrics.length,
+      title: t("repair.lyricsTitle", { count: withoutLyrics.length }),
+    },
+    {
+      id: "repair-plain",
+      count: plainLyrics.length,
+      title: t("repair.plainTitle", { count: plainLyrics.length }),
+    },
+    {
+      id: "repair-videos",
+      count: missing.videos.length,
+      title: t("repair.videos.title", { count: missing.videos.length }),
+    },
+  ].filter((section) => section.count > 0);
 
   async function save(item: MissingItem, task: () => Promise<void>) {
     if (await missing.change(task)) onFolderChanged(item.folder);
@@ -145,12 +160,22 @@ export function RepairPage({
     <>
       <p className={styles.note}>{t("repair.intro")}</p>
       <ErrorMessage message={missing.errorMessage} />
+      {sections.length > 1 && (
+        <nav className={styles.actions} aria-label={t("repair.sections")}>
+          {sections.map(({ id, title }) => (
+            // A real link, so going back returns to where the user was
+            <a key={id} href={`#${id}`} className={styles.btn}>
+              {title}
+            </a>
+          ))}
+        </nav>
+      )}
       {isLocked && <p className={styles.note}>{t("repair.locked")}</p>}
       {isEmpty && <p>{t("repair.empty")}</p>}
 
       {genres.length > 0 && (
         <section className={styles.section}>
-          <h2 className={styles.heading}>
+          <h2 id="repair-genres" className={styles.heading}>
             {t("repair.genresTitle", { count: genres.length })}
           </h2>
           {genres.map((item) => (
@@ -170,7 +195,7 @@ export function RepairPage({
 
       {withoutLyrics.length > 0 && (
         <section className={styles.section}>
-          <h2 className={styles.heading}>
+          <h2 id="repair-lyrics" className={styles.heading}>
             {t("repair.lyricsTitle", { count: withoutLyrics.length })}
           </h2>
           {byFolder(withoutLyrics).map(([folder, songs]) => (
@@ -189,7 +214,7 @@ export function RepairPage({
 
       {plainLyrics.length > 0 && (
         <section className={styles.section}>
-          <h2 className={styles.heading}>
+          <h2 id="repair-plain" className={styles.heading}>
             {t("repair.plainTitle", { count: plainLyrics.length })}
           </h2>
           <p className={styles.note}>{t("repair.plainNote")}</p>
@@ -211,6 +236,14 @@ export function RepairPage({
         </section>
       )}
 
+      <OfficialVideos
+        missing={missing}
+        disabled={disabled}
+        findLyrics={findLyrics}
+        cacheFile={cacheFile}
+        onFolderChanged={onFolderChanged}
+      />
+
       {notNeeded.length > 0 && (
         <section className={styles.section}>
           <label className={styles.head}>
@@ -226,11 +259,11 @@ export function RepairPage({
               {notNeeded.map((item) => (
                 <li key={keyOf(item)} className={styles.song}>
                   <div className={styles.head}>
-                    <strong>
+                    <span className={styles.track}>
                       {item.kind === "genres"
                         ? t("repair.genresOf", { name: albumName(item) })
                         : t("repair.lyricsOf", { name: item.title ?? item.path })}
-                    </strong>
+                    </span>
                     {item.state === "instrumental" && (
                       <span className={styles.note}>
                         {t("repair.instrumental")}

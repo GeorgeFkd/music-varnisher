@@ -4,7 +4,7 @@
   flex-direction: column;
   gap: 0.5rem;
   padding: 0.7rem 0.8rem;
-  border: 1px solid #e4e4e7;
+  border: 1.5px solid #a1a1aa;
   border-radius: 6px;
   background-color: #ffffff;
 }
@@ -48,7 +48,18 @@
   flex-direction: column;
   gap: 0.5rem;
   padding: 0.45rem 0;
-  border-top: 1px solid #f4f4f5;
+  border-top: 1px solid #d4d4d8;
+}
+
+.track {
+  color: #18181b;
+  font-size: 0.92rem;
+}
+
+/* Pushes the buttons to the right */
+.track,
+.titleBtn {
+  flex: 1;
 }
 
 .titleBtn {
@@ -60,7 +71,8 @@
   background: none;
   color: #18181b;
   font-size: 0.92rem;
-  font-weight: 600;
+  font-family: inherit;
+  font-weight: 400;
   text-align: left;
   cursor: pointer;
 }
@@ -116,7 +128,7 @@ details.album {
   box-sizing: border-box;
   width: 100%;
   padding: 0.45rem 0.6rem;
-  border: 1px solid #d4d4d8;
+  border: 1px solid #a1a1aa;
   border-radius: 6px;
   background-color: #ffffff;
   color: #18181b;
@@ -140,8 +152,12 @@ textarea.input {
   background-color: #ffffff;
   color: #18181b;
   font-size: 0.85rem;
-  font-weight: 600;
+  font-weight: 400;
   cursor: pointer;
+}
+
+a.btn {
+  text-decoration: none;
 }
 
 .btn:hover:not(:disabled) {

@@ -7,6 +7,7 @@ use music_varnisher::backend::cover::CoverRef;
 use music_varnisher::backend::lyrics::{LyricsRef, LyricsState};
 use music_varnisher::backend::missing_list::MissingEntry;
 use music_varnisher::backend::tag_rules::{TagRule, TagRules};
+use music_varnisher::backend::video_list::OfficialVideo;
 use music_varnisher::message::Message;
 use music_varnisher::paths::expand_tilde;
 use serde::{Deserialize, Serialize};
@@ -349,4 +350,44 @@ impl CheckSettings {
                 .collect(),
         })
     }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoItem {
+    #[serde(flatten)]
+    pub video: OfficialVideo,
+    pub folder: PathBuf,
+    /// The file isn't there right now
+    pub is_gone: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplacementPreview {
+    pub old_seconds: Option<u32>,
+    pub new_seconds: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplaceRequest {
+    /// The list of official videos
+    pub list_file: String,
+    /// The video version, in the library
+    pub file: PathBuf,
+    pub new_file: PathBuf,
+    /// Look for lyrics that fit the new version
+    pub find_lyrics: bool,
+    /// The lyrics are remembered next to it
+    pub cache_file: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Replaced {
+    /// Where the video version is now
+    pub backup: PathBuf,
+    /// Things that didn't work, although the song was replaced
+    pub notes: Vec<Message>,
 }

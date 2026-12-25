@@ -53,6 +53,61 @@ struct VideoList {
     tracks: Vec<OfficialVideo>,
 }
 
+fn read(list_file: &Path) -> Result<VideoList, Message> {
+    if !list_file.is_absolute() {
+        return Err(msg!("backend.videos.needsCompletePath", path = list_file));
+    }
+    match fs::read_to_string(list_file) {
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|e| msg!("backend.videos.invalid", path = list_file, reason = raw(e))),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(VideoList::default()),
+        Err(e) => Err(msg!(
+            "backend.videos.cannotRead",
+            path = list_file,
+            reason = raw(e)
+        )),
+    }
+}
+
+fn save(list_file: &Path, list: &VideoList) -> Result<(), Message> {
+    serde_json::to_string_pretty(list)
+        .map_err(std::io::Error::from)
+        .and_then(|text| write_atomically(list_file, &text))
+        .map_err(|e| {
+            msg!(
+                "backend.videos.cannotSave",
+                path = list_file,
+                reason = raw(e)
+            )
+        })
+}
+
+pub fn read_video_list(list_file: &Path) -> Result<Vec<OfficialVideo>, Message> {
+    let _guard = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(read(list_file)?.tracks)
+}
+
+/// `update` returns true if it changed something.
+pub fn change_video_list(
+    list_file: &Path,
+    update: impl FnOnce(&mut Vec<OfficialVideo>) -> bool,
+) -> Result<Vec<OfficialVideo>, Message> {
+    let _guard = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut list = read(list_file)?;
+    if update(&mut list.tracks) {
+        save(list_file, &list)?;
+    }
+    Ok(list.tracks)
+}
+
+/// The file itself stays as it is.
+pub fn remove_from_video_list(list_file: &Path, file: &Path) -> Result<(), Message> {
+    let _guard = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut list = read(list_file)?;
+    list.tracks.retain(|t| t.file != file);
+    save(list_file, &list)
+}
+
 /// Adds tracks, and follows the ones that are renamed (old path → new path).
 pub fn update_video_list(
     list_file: &Path,
@@ -62,22 +117,8 @@ pub fn update_video_list(
     if added.is_empty() && renamed.is_empty() {
         return Ok(());
     }
-    if !list_file.is_absolute() {
-        return Err(msg!("backend.videos.needsCompletePath", path = list_file));
-    }
     let _guard = FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut list = match fs::read_to_string(list_file) {
-        Ok(text) => serde_json::from_str(&text)
-            .map_err(|e| msg!("backend.videos.invalid", path = list_file, reason = raw(e)))?,
-        Err(e) if e.kind() == ErrorKind::NotFound => VideoList::default(),
-        Err(e) => {
-            return Err(msg!(
-                "backend.videos.cannotRead",
-                path = list_file,
-                reason = raw(e)
-            ));
-        }
-    };
+    let mut list = read(list_file)?;
 
     let before = list.tracks.clone();
     for track in &mut list.tracks {
@@ -92,16 +133,7 @@ pub fn update_video_list(
     if list.tracks == before {
         return Ok(());
     }
-    serde_json::to_string_pretty(&list)
-        .map_err(std::io::Error::from)
-        .and_then(|text| write_atomically(list_file, &text))
-        .map_err(|e| {
-            msg!(
-                "backend.videos.cannotSave",
-                path = list_file,
-                reason = raw(e)
-            )
-        })
+    save(list_file, &list)
 }
 
 #[cfg(test)]

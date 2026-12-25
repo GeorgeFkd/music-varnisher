@@ -4,7 +4,9 @@ pub mod lookup;
 pub mod missing;
 pub mod repair;
 mod settings_file;
+mod songs;
 pub mod types;
+pub mod videos;
 pub mod volume;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -31,6 +33,10 @@ pub fn run() {
             volume::stop_measuring_volume,
             covers::load_cover,
             covers::inspect_image,
+            videos::list_videos,
+            videos::remove_video,
+            videos::preview_replacement,
+            videos::replace_video,
             missing::list_missing,
             missing::record_missing,
             missing::save_missing_genres,

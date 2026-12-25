@@ -25,7 +25,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::Mutex;
 use tauri::Emitter;
+
+/// Held while songs are written, as files have other names in between.
+pub static WRITING: Mutex<()> = Mutex::new(());
 
 const PROGRESS_EVENT: &str = "repair-progress";
 
@@ -66,6 +70,7 @@ pub async fn copy_to_destination(
 ) -> Result<RepairResult, Message> {
     req.missing_file = missing_list_path(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         copy_to_destination_impl(req, |progress| {
             let _ = app.emit(PROGRESS_EVENT, progress);
         })
@@ -81,6 +86,7 @@ pub async fn repair_in_place(
 ) -> Result<RepairResult, Message> {
     req.missing_file = missing_list_path(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
         repair_in_place_impl(req, |progress| {
             let _ = app.emit(PROGRESS_EVENT, progress);
         })
@@ -764,10 +770,10 @@ fn move_folders(
     Ok(())
 }
 
-const TEMP_NAME: &str = ".music-varnisher.tmp";
+pub const TEMP_NAME: &str = ".music-varnisher.tmp";
 
 /// Only ever a copy, so one that was left by a crash can be deleted.
-fn remove_left_temp(temp: &Path) -> Result<(), Box<dyn std::error::Error>> {
+pub fn remove_left_temp(temp: &Path) -> Result<(), Box<dyn std::error::Error>> {
     if temp.symlink_metadata().is_ok() {
         fs::remove_file(temp)?;
     }

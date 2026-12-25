@@ -136,6 +136,7 @@
     "intro": "What wasn't found online when you checked a library. What you save here is written to the songs right away.",
     "empty": "Nothing is missing. When a check of the library doesn't find genres or lyrics online, they are listed here. Copied songs are listed once they are copied.",
     "locked": "The library is being checked or written. You can save when it's done.",
+    "sections": "Sections of this page",
     "genresTitle_one": "Genres not found: {{count}} album",
     "genresTitle_other": "Genres not found: {{count}} albums",
     "lyricsTitle_one": "No lyrics: {{count}} song",
@@ -165,7 +166,22 @@
     "remove": "Remove from the list",
     "listAgain": "List again",
     "showNotNeeded_one": "Show what isn't needed or is instrumental ({{count}})",
-    "showNotNeeded_other": "Show what isn't needed or is instrumental ({{count}})"
+    "showNotNeeded_other": "Show what isn't needed or is instrumental ({{count}})",
+    "videos": {
+      "title_one": "Official videos: {{count}} song",
+      "title_other": "Official videos: {{count}} songs",
+      "note": "These were official videos, which often have extra parts. Pick an mp3 with the audio version: it takes the place of the video and gets its name, tags and cover. The video version is kept outside of your library.",
+      "replaceWith": "Replace with audio",
+      "pick": "Audio version of {{name}}",
+      "keep": "Keep the video",
+      "keepHint": "Only removes it from this list, the song stays as it is",
+      "gone": "This file isn't there right now, and no single song in the library has the same artist, album and title.",
+      "confirm": "{{file}}: {{length}} long, the video is {{before}}",
+      "replace": "Replace",
+      "replacing": "Replacing…",
+      "cancel": "Cancel",
+      "done": "{{name}} was replaced. The video version is now at {{path}}"
+    }
   },
   "ignore": {
     "badge": "ignored",
@@ -429,7 +445,11 @@
       "invalid": "The list of official videos “{{path}}” is not valid: {{reason}}",
       "cannotRead": "Cannot read the list of official videos “{{path}}”: {{reason}}",
       "cannotSave": "Cannot save the list of official videos “{{path}}”: {{reason}}",
-      "needsCompletePath": "The list of official videos needs a complete path: “{{path}}”"
+      "needsCompletePath": "The list of official videos needs a complete path: “{{path}}”",
+      "noAudio": "“{{path}}” is not an mp3 file that can be read",
+      "sameFile": "That is the video version itself. Pick another file.",
+      "cannotReplace": "“{{path}}” was not replaced: {{reason}}",
+      "noVolume": "The song was replaced, but its volume tags could not be updated: {{reason}}"
     },
     "rule": {
       "invalid": "The rule {{rule}}: {{reason}}",

@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { listMissing } from "../api/musicVarnisher.ts";
+import { listMissing, listVideos } from "../api/musicVarnisher.ts";
 import { errorText, type Text } from "../i18n/message.ts";
-import type { MissingItem } from "../types/musicVarnisher.ts";
+import type { MissingItem, VideoItem } from "../types/musicVarnisher.ts";
 
 /** Lookups finish about once per second, and every refresh reads the files of the list. */
 const REFRESH_DELAY_MS = 3000;
 
-/** What wasn't found online, for the Repair page. */
-export function useMissing() {
+/**
+ * What the Repair page lists: what wasn't found online, and the official videos.
+ * `videosFile` is empty until the settings are loaded. The songs are in `libraryFolder`.
+ */
+export function useMissing(videosFile: string, libraryFolder: string) {
+  const [videos, setVideos] = useState<VideoItem[]>([]);
   const [items, setItems] = useState<MissingItem[]>([]);
   const [errorMessage, setErrorMessage] = useState<Text | null>(null);
   const [isSaving, setIsSaving] = useState<boolean>(false);
@@ -21,12 +25,15 @@ export function useMissing() {
     latestRequest.current += 1;
     const request = latestRequest.current;
     try {
-      const found = await listMissing();
+      const found = await listMissing(libraryFolder);
       if (latestRequest.current === request) setItems(found);
+      if (!videosFile) return;
+      const foundVideos = await listVideos(videosFile, libraryFolder);
+      if (latestRequest.current === request) setVideos(foundVideos);
     } catch (err) {
       if (latestRequest.current === request) setErrorMessage(errorText(err));
     }
-  }, []);
+  }, [videosFile, libraryFolder]);
 
   /** Several changes in a short time are one refresh. */
   const refreshSoon = useCallback(() => {
@@ -68,6 +75,8 @@ export function useMissing() {
     ),
     /** Also the songs that were marked as instrumental */
     notNeeded: items.filter((item) => item.state !== "open"),
+    videos,
+    videosFile,
     errorMessage,
     isSaving,
     refresh,

@@ -1,6 +1,7 @@
 //! The Repair page: what wasn't found online, and filling it in by hand.
 
-use crate::repair::write_tags_in_place;
+use crate::repair::{WRITING, write_tags_in_place};
+use crate::songs::{Listed, Songs, follow};
 use crate::types::{FolderSearch, MissingItem, RecordRequest, SongOutcome};
 use music_varnisher::backend::id3_wrapper::{TagChanges, read_lyrics_text, read_track_tags};
 use music_varnisher::backend::lyrics::{Lyrics, LyricsState, read_lyrics};
@@ -37,8 +38,55 @@ async fn run<T: Send + 'static>(
 }
 
 #[tauri::command]
-pub async fn list_missing(app: tauri::AppHandle) -> Result<Vec<MissingItem>, Message> {
-    run(app, list_impl).await
+pub async fn list_missing(
+    app: tauri::AppHandle,
+    library_folder: String,
+) -> Result<Vec<MissingItem>, Message> {
+    run(app, move |list| {
+        let library = expand_tilde(library_folder.trim());
+        // The songs can't be followed while they are being written
+        if let Ok(_writing) = WRITING.try_lock()
+            && library.is_absolute()
+            && library.is_dir()
+        {
+            follow_missing(list, &library)?;
+        }
+        list_impl(list)
+    })
+    .await
+}
+
+/// Songs and albums that were moved are looked for in the library by their names.
+fn follow_missing(list_file: &Path, library: &Path) -> Result<(), Message> {
+    let songs = Songs::read(library);
+    update_missing_list(list_file, |list| {
+        follow(&mut list.entries, &songs);
+    })
+}
+
+impl Listed for MissingEntry {
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn set_path(&mut self, path: PathBuf) {
+        self.path = path;
+    }
+
+    fn places(&self, songs: &Songs) -> Vec<PathBuf> {
+        let (artist, album) = (self.artist.as_deref(), self.album.as_deref());
+        match self.kind {
+            MissingKind::Genres => songs.find_folders(artist, album),
+            MissingKind::Lyrics => songs.find(artist, album, self.title.as_deref().into_iter()),
+        }
+    }
+
+    /// What the user decided about it still counts.
+    fn absorb(&mut self, other: Self) {
+        if self.state == MissingState::Open {
+            self.state = other.state;
+        }
+    }
 }
 
 /// For songs that stay where they are, as soon as they were searched.
@@ -634,6 +682,62 @@ mod tests {
         fs::remove_file(file("Three")).unwrap();
         assert!(mark_instrumental_impl(&list, &[file("One"), file("Three")], true).is_err());
         assert!(!read_track_tags(&file("One")).unwrap().is_instrumental);
+    }
+
+    #[test]
+    fn moved_songs_and_albums_keep_their_entries() {
+        let root = create_library("missing-moved");
+        let list = root.0.join("missing.json");
+        let folder = root.0.join("Album");
+        for title in ["One", "Two", "Three"] {
+            let tags = TagChanges {
+                artist: Some("Band".to_owned()),
+                album: Some("Album".to_owned()),
+                ..Default::default()
+            };
+            write_tag_changes(&folder.join(format!("{title}.mp3")), &tags).unwrap();
+        }
+        let songs = ["One", "Two"].map(|t| (t, SongOutcome::Missing));
+        record_impl(&list, &request(&root, &songs)).unwrap();
+        save_genres_impl(&list, &folder, "rock").unwrap();
+        let two = [folder.join("Two.mp3")];
+        set_state(&list, MissingKind::Lyrics, &two, MissingState::NotNeeded).unwrap();
+
+        // Copied to the library, the first ones are still there
+        let library = root.0.join("Library");
+        let moved = library.join("Band/Renamed");
+        fs::create_dir_all(&moved).unwrap();
+        for title in ["One", "Two", "Three"] {
+            let file = format!("{title}.mp3");
+            fs::copy(folder.join(&file), moved.join(format!("T-{file}"))).unwrap();
+        }
+        let before = read_missing_list(&list).unwrap();
+        follow_missing(&list, &library).unwrap();
+        assert_eq!(read_missing_list(&list).unwrap(), before);
+
+        // The library was checked before the first ones were deleted
+        let mut req = request(&root, &[("T-Two", SongOutcome::Missing)]);
+        req.library_folder = library.to_string_lossy().into_owned();
+        req.folder = "Band/Renamed".to_owned();
+        req.search.songs[0].title = "Two".to_owned();
+        req.search.genres_missing = None;
+        record_impl(&list, &req).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        follow_missing(&list, &library).unwrap();
+        let entries = read_missing_list(&list).unwrap().entries;
+        assert_eq!(entries.len(), 3);
+        let state_of = |kind, path: &Path| {
+            let entry = entries.iter().find(|e| e.is(kind, path));
+            entry.map(|e| e.state)
+        };
+        let lyrics = |file: &str| state_of(MissingKind::Lyrics, &moved.join(file));
+        assert_eq!(
+            state_of(MissingKind::Genres, &moved),
+            Some(MissingState::Saved)
+        );
+        assert_eq!(lyrics("T-One.mp3"), Some(MissingState::Open));
+        assert_eq!(lyrics("T-Two.mp3"), Some(MissingState::NotNeeded));
+        assert!(has_own_genres(&list, &moved));
     }
 
     #[test]

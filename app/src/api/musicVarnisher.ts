@@ -1,5 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  Replaced,
+  ReplacementPreview,
+  VideoItem,
   FolderSearch,
   MissingItem,
   MissingKind,
@@ -171,9 +174,9 @@ export function checkTagRule(rule: TagRule): Promise<void> {
   return invoke<void>("check_tag_rule", { rule });
 }
 
-/** What wasn't found online and isn't filled in yet. */
-export function listMissing(): Promise<MissingItem[]> {
-  return invoke<MissingItem[]>("list_missing");
+/** What wasn't found online. Songs that were moved are looked for in the library. */
+export function listMissing(libraryFolder: string): Promise<MissingItem[]> {
+  return invoke<MissingItem[]>("list_missing", { libraryFolder });
 }
 
 /** For songs that stay where they are, as soon as they were searched. */
@@ -223,4 +226,40 @@ export function markInstrumental(
 /** Only from the list, the files stay as they are. */
 export function removeMissing(kind: MissingKind, path: string): Promise<void> {
   return invoke<void>("remove_missing", { kind, path });
+}
+
+/** Songs that were moved are looked for in the library, by artist, album and title. */
+export function listVideos(
+  listFile: string,
+  libraryFolder: string
+): Promise<VideoItem[]> {
+  return invoke<VideoItem[]>("list_videos", { listFile, libraryFolder });
+}
+
+/** Only from the list, the file stays as it is. */
+export function removeVideo(listFile: string, file: string): Promise<void> {
+  return invoke<void>("remove_video", { listFile, file });
+}
+
+export function previewReplacement(
+  listFile: string,
+  file: string,
+  newFile: string
+): Promise<ReplacementPreview> {
+  return invoke<ReplacementPreview>("preview_replacement", {
+    listFile,
+    file,
+    newFile,
+  });
+}
+
+/** The new file takes the place of the video and gets its tags. */
+export function replaceVideo(req: {
+  listFile: string;
+  file: string;
+  newFile: string;
+  findLyrics: boolean;
+  cacheFile: string;
+}): Promise<Replaced> {
+  return invoke<Replaced>("replace_video", { req });
 }
