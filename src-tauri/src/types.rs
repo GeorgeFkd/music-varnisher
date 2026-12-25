@@ -4,7 +4,8 @@ use music_varnisher::actions::library_repair::{
 };
 use music_varnisher::actions::name_shortener::default_noise_words;
 use music_varnisher::backend::cover::CoverRef;
-use music_varnisher::backend::lyrics::LyricsRef;
+use music_varnisher::backend::lyrics::{LyricsRef, LyricsState};
+use music_varnisher::backend::missing_list::MissingEntry;
 use music_varnisher::backend::tag_rules::{TagRule, TagRules};
 use music_varnisher::message::Message;
 use music_varnisher::paths::expand_tilde;
@@ -139,6 +140,68 @@ pub struct RepairRequest {
     pub decisions: HashMap<String, RepairDecisions>,
     /// Where tracks are remembered that were official videos
     pub official_videos_file: String,
+    /// What wasn't found online, by folder name
+    #[serde(default)]
+    pub searches: HashMap<String, FolderSearch>,
+    /// Where that is remembered. Set by the command, empty for not at all.
+    #[serde(skip)]
+    pub missing_file: PathBuf,
+}
+
+/// The answers of the online lookups for a folder
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FolderSearch {
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    /// `None` if they weren't searched
+    pub genres_missing: Option<bool>,
+    /// The songs whose lyrics were searched
+    pub songs: Vec<SearchedSong>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchedSong {
+    pub file: String,
+    pub artist: String,
+    pub title: String,
+    pub album: Option<String>,
+    pub outcome: SongOutcome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SongOutcome {
+    /// Timed lyrics, or the song has no words
+    Found,
+    /// Only without times
+    Plain,
+    Missing,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordRequest {
+    pub library_folder: String,
+    pub folder: String,
+    pub search: FolderSearch,
+}
+
+/// An entry of the Repair page, with what the files have now
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingItem {
+    #[serde(flatten)]
+    pub entry: MissingEntry,
+    pub folder: PathBuf,
+    /// Only for songs
+    pub lyrics: LyricsState,
+    /// Only for folders, of all songs
+    pub genres: Vec<String>,
+    pub songs: usize,
+    /// Why it can't be changed now
+    pub problem: Option<Message>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -157,6 +220,8 @@ pub struct RepairResult {
     pub skipped_files: Vec<String>,
     /// Set if it stopped before everything was done
     pub error: Option<Message>,
+    /// The files are fine, but the list of the Repair page could not be saved
+    pub list_problem: Option<Message>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -207,6 +272,8 @@ pub struct GenreLookupRequest {
     /// Genres are kept in a folder next to it
     pub cache_file: String,
     pub min_votes: i32,
+    pub parent_folder: String,
+    pub folder: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -216,6 +283,8 @@ pub struct GenreLookup {
     pub genres: Vec<String>,
     /// The album had none with enough votes
     pub from_artist: bool,
+    /// Not searched, as the user filled them in
+    pub is_own: bool,
     /// Why none were found
     pub message: Option<Message>,
     pub service_failed: bool,
@@ -244,6 +313,8 @@ pub struct LyricsLookupRequest {
 pub struct LyricsLookup {
     /// By file name
     pub found: BTreeMap<String, LyricsRef>,
+    /// Every song that was searched, without the ones after a failure
+    pub songs: Vec<SearchedSong>,
     /// How many were found, or why it stopped
     pub message: Message,
     pub service_failed: bool,

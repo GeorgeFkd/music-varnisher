@@ -1,6 +1,7 @@
 pub mod config;
 pub mod covers;
 pub mod lookup;
+pub mod missing;
 pub mod repair;
 mod settings_file;
 pub mod types;
@@ -30,6 +31,15 @@ pub fn run() {
             volume::stop_measuring_volume,
             covers::load_cover,
             covers::inspect_image,
+            missing::list_missing,
+            missing::record_missing,
+            missing::save_missing_genres,
+            missing::save_missing_lyrics,
+            missing::current_lyrics,
+            missing::load_lyrics_text,
+            missing::set_missing_state,
+            missing::mark_instrumental,
+            missing::remove_missing,
             repair::check_library,
             repair::check_library_folder,
             repair::copy_to_destination,

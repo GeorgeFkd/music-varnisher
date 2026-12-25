@@ -16,7 +16,7 @@ export function InfoModal({ isOpen, onClose }: InfoModalProps) {
       </p>
 
       <ul>
-        {(["copy", "inPlace"] as const).map((point) => (
+        {(["copy", "inPlace", "repair"] as const).map((point) => (
           <li key={point}>
             <Trans t={t} i18nKey={`about.${point}`} components={components} />
           </li>

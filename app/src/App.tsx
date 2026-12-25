@@ -3,18 +3,29 @@ import { useTranslation } from "react-i18next";
 import { useMusicVarnisher } from "./hooks/useMusicVarnisher";
 import { LibraryPage } from "./pages/LibraryPage";
 import { useLibrary } from "./hooks/useLibrary";
+import { useMissing } from "./hooks/useMissing";
+import { RepairPage } from "./pages/RepairPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import styles from "./App.module.css";
 
-type Page = "library" | "settings";
+type Page = "library" | "repair" | "settings";
 
-const PAGES: Page[] = ["library", "settings"];
+const PAGES: Page[] = ["library", "repair", "settings"];
 
 export function App() {
   const [page, setPage] = useState<Page>("library");
   const mv = useMusicVarnisher();
-  const library = useLibrary(mv);
+  const missing = useMissing();
+  const library = useLibrary(mv, missing.refreshSoon);
   const { t } = useTranslation();
+
+  const missingCount = missing.genres.length + missing.withoutLyrics.length;
+
+  function showPage(id: Page) {
+    setPage(id);
+    // The files may have been changed by other programs
+    if (id === "repair") void missing.refresh();
+  }
 
   return (
     <div className={styles.page}>
@@ -28,9 +39,10 @@ export function App() {
                 type="button"
                 className={styles.navBtn}
                 aria-current={page === id ? "page" : undefined}
-                onClick={() => setPage(id)}
+                onClick={() => showPage(id)}
               >
                 {t(`nav.${id}`)}
+                {id === "repair" && missingCount > 0 && ` (${missingCount})`}
               </button>
             ))}
           </nav>
@@ -38,7 +50,15 @@ export function App() {
 
         {/* Only hidden, so that opened folders stay open when coming back */}
         <div className={styles.pageContent} hidden={page !== "library"}>
-          <LibraryPage mv={mv} library={library} />
+          <LibraryPage mv={mv} library={library} isLocked={missing.isSaving} />
+        </div>
+        {/* Keeps the text that isn't saved yet */}
+        <div className={styles.pageContent} hidden={page !== "repair"}>
+          <RepairPage
+            missing={missing}
+            isLocked={library.isBusy}
+            onFolderChanged={(folder) => void library.folderChanged(folder)}
+          />
         </div>
 
         {page === "settings" && (

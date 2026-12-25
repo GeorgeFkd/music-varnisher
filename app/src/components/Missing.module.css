@@ -1,0 +1,178 @@
+.item,
+.album {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid #e4e4e7;
+  border-radius: 6px;
+  background-color: #ffffff;
+}
+
+.head,
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.note {
+  color: #52525b;
+  font-size: 0.85rem;
+}
+
+.path {
+  flex: 1;
+  color: #71717a;
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
+
+.problem {
+  color: #991b1b;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.songs {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.song {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.45rem 0;
+  border-top: 1px solid #f4f4f5;
+}
+
+.titleBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.15rem 0;
+  border: none;
+  background: none;
+  color: #18181b;
+  font-size: 0.92rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.titleBtn::before,
+.album > summary::before {
+  flex-shrink: 0;
+  width: 0.45rem;
+  height: 0.6rem;
+  background-color: #71717a;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+  content: "";
+  transition: transform 0.15s;
+}
+
+.titleBtn[aria-expanded="true"]::before,
+.album[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+/* A closed one would have a gap for its hidden content */
+details.album {
+  display: block;
+}
+
+.album[open] > summary {
+  margin-bottom: 0.5rem;
+}
+
+.album > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  list-style: none;
+  cursor: pointer;
+}
+
+.album > summary::-webkit-details-marker {
+  display: none;
+}
+
+.editor {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.editor[hidden] {
+  display: none;
+}
+
+.input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid #d4d4d8;
+  border-radius: 6px;
+  background-color: #ffffff;
+  color: #18181b;
+  font-family: inherit;
+  font-size: 0.9rem;
+}
+
+textarea.input {
+  resize: vertical;
+}
+
+.input:focus {
+  outline: 2px solid #18181b;
+  outline-offset: 1px;
+}
+
+.btn {
+  padding: 0.35rem 0.8rem;
+  border: 1.5px solid #27272a;
+  border-radius: 6px;
+  background-color: #ffffff;
+  color: #18181b;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn:hover:not(:disabled) {
+  background-color: #f4f4f5;
+}
+
+.linkBtn {
+  padding: 0.35rem 0.4rem;
+  border: none;
+  background: none;
+  color: #52525b;
+  font-size: 0.85rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.btn:disabled,
+.linkBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.heading {
+  margin: 0;
+  color: #18181b;
+  font-size: 1.1rem;
+  font-weight: 600;
+}

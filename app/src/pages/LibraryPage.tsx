@@ -23,6 +23,8 @@ import styles from "./LibraryPage.module.css";
 export interface LibraryPageProps {
   mv: MusicVarnisher;
   library: Library;
+  /** The Repair page is saving songs */
+  isLocked: boolean;
 }
 
 const STRONG = { strong: <strong /> };
@@ -77,6 +79,11 @@ function ResultNote({
           {t("library.stillProblems", { folders: unrepairedFolders.join(", ") })}
         </p>
       )}
+      {result.listProblem && (
+        <p>
+          {t("library.listProblem", { reason: translate(t, result.listProblem) })}
+        </p>
+      )}
       {skippedFiles.length > 0 && (
         <p>{t("library.linksMissing", { files: skippedFiles.join(", ") })}</p>
       )}
@@ -84,7 +91,7 @@ function ResultNote({
   );
 }
 
-export function LibraryPage({ mv, library }: LibraryPageProps) {
+export function LibraryPage({ mv, library, isLocked }: LibraryPageProps) {
   const { t } = useTranslation();
   const [isInfoOpen, setIsInfoOpen] = useState<boolean>(false);
   const [isConfirming, setIsConfirming] = useState<boolean>(false);
@@ -285,6 +292,7 @@ export function LibraryPage({ mv, library }: LibraryPageProps) {
             }
             disabled={
               isBusy ||
+              isLocked ||
               library.isUpdating ||
               isLookingUp ||
               writeCount === 0 ||

@@ -120,6 +120,8 @@ export interface GenreLookup {
   genres: string[];
   /** The album had none with enough votes */
   fromArtist: boolean;
+  /** Not searched, as the user filled them in */
+  isOwn: boolean;
   message: Message | null;
   serviceFailed: boolean;
 }
@@ -145,8 +147,42 @@ export interface LyricsQuery {
   album: string | null;
 }
 
+export interface SearchedSong extends LyricsQuery {
+  outcome: "found" | "plain" | "missing";
+}
+
+/** The answers of the online lookups for a folder */
+export interface FolderSearch {
+  artist: string | null;
+  album: string | null;
+  /** Null if they weren't searched */
+  genresMissing: boolean | null;
+  songs: SearchedSong[];
+}
+
+export type MissingKind = "genres" | "lyrics";
+
+/** Something that wasn't found online, with what the files have now */
+export interface MissingItem {
+  kind: MissingKind;
+  /** Of the folder for genres, of the song for lyrics */
+  path: string;
+  artist: string | null;
+  album: string | null;
+  title: string | null;
+  state: "open" | "saved" | "notNeeded" | "instrumental";
+  folder: string;
+  lyrics: LyricsState;
+  genres: string[];
+  songs: number;
+  /** Why it can't be changed now */
+  problem: Message | null;
+}
+
 export interface LyricsLookup {
   found: Record<string, LyricsRef>;
+  /** Every song that was searched, without the ones after a failure */
+  songs: SearchedSong[];
   message: Message;
   serviceFailed: boolean;
 }
@@ -265,4 +301,6 @@ export interface RepairResult {
   skippedFiles: string[];
   /** Set if it stopped before everything was done */
   error: Message | null;
+  /** The files are fine, but the list of the Repair page could not be saved */
+  listProblem: Message | null;
 }

@@ -66,6 +66,17 @@ impl Lyrics {
     }
 }
 
+/// Some programs write "[au: instrumental]" instead of lyrics.
+pub fn is_instrumental_note(text: &str) -> bool {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let is_note = |line: &str| {
+        let words: String = line.split_whitespace().collect();
+        words.eq_ignore_ascii_case("[au:instrumental]")
+    };
+    // Other information like "[ti:Title]" is fine, words are not
+    text.lines().any(is_note) && lines.all(|l| l.starts_with('[') && l.ends_with(']'))
+}
+
 /// Downloaded lyrics, without the text.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LyricsRef {
@@ -104,6 +115,10 @@ fn read_lyrics_file(path: &Path) -> Result<(LyricsRef, Lyrics), Message> {
 
 pub fn describe_lyrics_file(path: &Path) -> Result<LyricsRef, Message> {
     Ok(read_lyrics_file(path)?.0)
+}
+
+pub fn read_lyrics(path: &Path) -> Result<Lyrics, Message> {
+    Ok(read_lyrics_file(path)?.1)
 }
 
 pub fn load_lyrics(wanted: &LyricsRef) -> Result<Lyrics, Message> {

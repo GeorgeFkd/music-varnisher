@@ -162,7 +162,7 @@ pub struct FolderReport {
     pub cover_query: Option<CoverQuery>,
     /// What to search for when the user asks for a cover. Only for albums with known names.
     pub cover_search: Option<CoverQuery>,
-    /// Tracks without timed lyrics, to look for them online
+    /// Tracks with words but without timed lyrics, to look for them online
     pub lyrics_queries: Vec<LyricsQuery>,
     /// The songs don't all have the same album volume tags, so they should be measured
     pub needs_volume: bool,
@@ -226,6 +226,7 @@ struct Track {
     tag_number: Option<TrackNumber>,
     cover: Option<CoverInfo>,
     lyrics: LyricsState,
+    is_instrumental: bool,
     album_gain: Option<i32>,
     track_gain: Option<i32>,
     /// The ones that rules can remove
@@ -272,6 +273,7 @@ fn load_tracks(dir: &Path) -> io::Result<(Vec<Track>, Vec<String>)> {
             tag_number: tags.number,
             cover: tags.cover,
             lyrics: tags.lyrics,
+            is_instrumental: tags.is_instrumental,
             album_gain: tags.album_gain,
             track_gain: tags.track_gain,
             frames: tags.frames,
@@ -507,7 +509,7 @@ pub fn check_folder(
     let lyrics_queries = tracks
         .iter()
         .enumerate()
-        .filter(|(_, track)| track.lyrics != LyricsState::Timed)
+        .filter(|(_, track)| track.lyrics != LyricsState::Timed && !track.is_instrumental)
         .filter_map(|(i, track)| {
             let title = new_titles[i]
                 .or(titles[i].as_deref())
@@ -551,7 +553,7 @@ pub fn check_folder(
         .iter()
         .map(|t| {
             let found = decisions.online_lyrics.get(&t.file_name);
-            found.filter(|f| f.improves(t.lyrics))
+            found.filter(|f| f.improves(t.lyrics) && !t.is_instrumental)
         })
         .collect();
     fixes.extend(lyrics_fix(&tracks, &new_lyrics));
@@ -655,6 +657,7 @@ pub fn check_folder(
                 number: track.tag_number,
                 cover: None,
                 lyrics: None,
+                instrumental: None,
                 album_gain: None,
                 track_gain: None,
                 remove: Vec::new(),
@@ -670,6 +673,7 @@ pub fn check_folder(
                 number: new_numbers[i].filter(|_| new_numbers[i] != track.tag_number),
                 cover: None,
                 lyrics: None,
+                instrumental: None,
                 album_gain: new_gains[i].album.filter(|_| is_enabled(FixKind::Volume)),
                 track_gain: new_gains[i].track.filter(|_| is_enabled(FixKind::Volume)),
                 remove: match is_enabled(FixKind::Tags) {
@@ -1691,6 +1695,37 @@ mod tests {
         let written = id3::Tag::read_from_path(&one).unwrap();
         assert_eq!(written.genres(), Some(vec!["jazz", "cool jazz"]));
         assert!(!kinds(&check(&found)).contains(&FixKind::Genres));
+    }
+
+    #[test]
+    fn instrumental_songs_need_no_lyrics() {
+        let dir = folder(
+            "repair-instrumental",
+            &[
+                ("01. One.mp3", "A", "B", "One", 1),
+                ("02. Two.mp3", "A", "B", "Two", 2),
+            ],
+        );
+        let tags = TagChanges {
+            instrumental: Some(true),
+            ..Default::default()
+        };
+        write_tag_changes(&dir.0.join("Folder/01. One.mp3"), &tags).unwrap();
+        // Found before it was marked
+        let found = LyricsRef {
+            id: String::new(),
+            path: PathBuf::from("found"),
+            state: LyricsState::Timed,
+        };
+        let decisions = RepairDecisions {
+            online_lyrics: [("01. One.mp3".to_owned(), found)].into(),
+            ..Default::default()
+        };
+        let repair = check(&dir, &decisions);
+        let queries = &repair.report.lyrics_queries;
+        assert_eq!(queries.len(), 1);
+        assert_eq!(queries[0].title, "Two");
+        assert!(repair.tracks.iter().all(|t| t.lyrics.is_none()));
     }
 
     #[test]

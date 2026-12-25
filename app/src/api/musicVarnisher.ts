@@ -1,5 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  FolderSearch,
+  MissingItem,
+  MissingKind,
   CheckSettings,
   LyricsLookup,
   LyricsQuery,
@@ -75,10 +78,11 @@ export function copyToDestination(
   settings: CheckSettings,
   destinationFolder: string,
   decisions: Record<string, RepairDecisions>,
+  searches: Record<string, FolderSearch>,
   officialVideosFile: string
 ): Promise<RepairResult> {
   return invoke<RepairResult>("copy_to_destination", {
-    req: { settings, destinationFolder, decisions, officialVideosFile },
+    req: { settings, destinationFolder, decisions, searches, officialVideosFile },
   });
 }
 
@@ -86,10 +90,11 @@ export function copyToDestination(
 export function repairInPlace(
   settings: CheckSettings,
   decisions: Record<string, RepairDecisions>,
+  searches: Record<string, FolderSearch>,
   officialVideosFile: string
 ): Promise<RepairResult> {
   return invoke<RepairResult>("repair_in_place", {
-    req: { settings, destinationFolder: "", decisions, officialVideosFile },
+    req: { settings, destinationFolder: "", decisions, searches, officialVideosFile },
   });
 }
 
@@ -109,10 +114,12 @@ export function lookUpGenres(
   artist: string,
   album: string,
   cacheFile: string,
-  minVotes: number
+  minVotes: number,
+  parentFolder: string,
+  folder: string
 ): Promise<GenreLookup> {
   return invoke<GenreLookup>("look_up_genres", {
-    req: { artist, album, cacheFile, minVotes },
+    req: { artist, album, cacheFile, minVotes, parentFolder, folder },
   });
 }
 
@@ -162,4 +169,58 @@ export function lookUpLyrics(
 /** Fails with an explanation if the rule can't be used. */
 export function checkTagRule(rule: TagRule): Promise<void> {
   return invoke<void>("check_tag_rule", { rule });
+}
+
+/** What wasn't found online and isn't filled in yet. */
+export function listMissing(): Promise<MissingItem[]> {
+  return invoke<MissingItem[]>("list_missing");
+}
+
+/** For songs that stay where they are, as soon as they were searched. */
+export function recordMissing(
+  libraryFolder: string,
+  folder: string,
+  search: FolderSearch
+): Promise<void> {
+  return invoke<void>("record_missing", {
+    req: { libraryFolder, folder, search },
+  });
+}
+
+/** Written to all songs of the folder. */
+export function saveMissingGenres(path: string, genres: string): Promise<void> {
+  return invoke<void>("save_missing_genres", { path, genres });
+}
+
+export function saveMissingLyrics(path: string, text: string): Promise<void> {
+  return invoke<void>("save_missing_lyrics", { path, text });
+}
+
+export function currentLyrics(path: string): Promise<string> {
+  return invoke<string>("current_lyrics", { path });
+}
+
+export function loadLyricsText(path: string): Promise<string> {
+  return invoke<string>("load_lyrics_text", { path });
+}
+
+export function setMissingState(
+  kind: MissingKind,
+  paths: string[],
+  state: "open" | "notNeeded"
+): Promise<void> {
+  return invoke<void>("set_missing_state", { kind, paths, state });
+}
+
+/** In the tags of the songs. False removes the mark and lists them again. */
+export function markInstrumental(
+  paths: string[],
+  isInstrumental: boolean
+): Promise<void> {
+  return invoke<void>("mark_instrumental", { paths, isInstrumental });
+}
+
+/** Only from the list, the files stay as they are. */
+export function removeMissing(kind: MissingKind, path: string): Promise<void> {
+  return invoke<void>("remove_missing", { kind, path });
 }

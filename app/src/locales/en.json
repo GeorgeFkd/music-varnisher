@@ -2,6 +2,7 @@
   "nav": {
     "pages": "Pages",
     "library": "Library",
+    "repair": "Repair",
     "settings": "Settings"
   },
   "common": {
@@ -16,7 +17,8 @@
     "title": "About Music Varnisher",
     "intro": "Music Varnisher finds problems in folders that each contain the mp3s of an album or a playlist, and shows what it would change. Nothing is written until you click <strong>Copy</strong> or <strong>Repair in place</strong>.",
     "copy": "<strong>Copy to a destination:</strong> the source folder stays as it is. Every folder that you don't ignore is copied with the changes, together with its other files.",
-    "inPlace": "<strong>Change in place:</strong> the changes are written to the source folder itself. This can't be undone."
+    "inPlace": "<strong>Change in place:</strong> the changes are written to the source folder itself. This can't be undone.",
+    "repair": "<strong>Repair page:</strong> remembers the genres and lyrics that weren't found online, so you can add them yourself."
   },
   "library": {
     "folders": "Folders",
@@ -127,7 +129,43 @@
     "videos_one": "{{count}} track was an official video and is listed in <strong>{{path}}</strong>.",
     "videos_other": "{{count}} tracks were official videos and are listed in <strong>{{path}}</strong>.",
     "stillProblems": "Still with problems: {{folders}}",
-    "linksMissing": "Links are not copied, so these are missing: {{files}}"
+    "linksMissing": "Links are not copied, so these are missing: {{files}}",
+    "listProblem": "What wasn't found online could not be noted for the Repair page: {{reason}}"
+  },
+  "repair": {
+    "intro": "What wasn't found online when you checked a library. What you save here is written to the songs right away.",
+    "empty": "Nothing is missing. When a check of the library doesn't find genres or lyrics online, they are listed here. Copied songs are listed once they are copied.",
+    "locked": "The library is being checked or written. You can save when it's done.",
+    "genresTitle_one": "Genres not found: {{count}} album",
+    "genresTitle_other": "Genres not found: {{count}} albums",
+    "lyricsTitle_one": "No lyrics: {{count}} song",
+    "lyricsTitle_other": "No lyrics: {{count}} songs",
+    "plainTitle_one": "Only plain lyrics: {{count}} song",
+    "plainTitle_other": "Only plain lyrics: {{count}} songs",
+    "plainNote": "No lyrics with times were found for these. You can paste them from an .lrc file.",
+    "songs_one": "{{count}} song",
+    "songs_other": "{{count}} songs",
+    "genresOf": "Genres of {{name}}",
+    "lyricsOf": "Lyrics of {{name}}",
+    "genresPlaceholder": "rock, indie rock",
+    "lyricsPlaceholder": "Paste the lyrics here, plain or with times like [01:23.45]",
+    "save": "Save",
+    "saveGenres_one": "Save to {{count}} song",
+    "saveGenres_other": "Save to {{count}} songs",
+    "loadFile": "Load file",
+    "isTimed": "With times",
+    "isPlain": "Plain, without times",
+    "instrumental": "Instrumental",
+    "albumInstrumental_one": "{{count}} song is instrumental",
+    "albumInstrumental_other": "All {{count}} are instrumental",
+    "instrumentalHint": "Noted in the tags of the song (language \"zxx\", no words), so its lyrics aren't searched again",
+    "notNeeded": "Not needed",
+    "albumNotNeeded_one": "Not needed for {{count}} song",
+    "albumNotNeeded_other": "Not needed for all {{count}} songs",
+    "remove": "Remove from the list",
+    "listAgain": "List again",
+    "showNotNeeded_one": "Show what isn't needed or is instrumental ({{count}})",
+    "showNotNeeded_other": "Show what isn't needed or is instrumental ({{count}})"
   },
   "ignore": {
     "badge": "ignored",
@@ -476,6 +514,16 @@
       "repaired": "Library repaired.",
       "copying": "Copying {{name}}…",
       "copied": "All folders copied."
+    },
+    "missing": {
+      "invalid": "The list of what wasn't found, {{path}}, is invalid: {{reason}}",
+      "cannotRead": "Can't read the list of what wasn't found, {{path}}: {{reason}}",
+      "cannotSave": "Can't save the list of what wasn't found, {{path}}: {{reason}}",
+      "notListed": "{{path}} is not on the list anymore.",
+      "gone": "There are no songs at {{path}} right now.",
+      "invalidGenres": "Type 1 to {{max}} genres, separated by commas.",
+      "emptyLyrics": "There is no text in these lyrics.",
+      "ownGenres": "You filled in the genres yourself."
     }
   }
 }

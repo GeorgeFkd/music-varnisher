@@ -4,6 +4,7 @@
 //! For copies the library is only read. In place, every file is replaced in one step. Nothing is
 //! ever overwritten by a rename, so stopping at any point can't damage a track.
 
+use crate::missing::{missing_list_path, record_search};
 use crate::types::{
     CheckFolderRequest, CheckLibraryRequest, CheckedFolder, ExecuteProgress, LibraryCheck,
     RepairRequest, RepairResult,
@@ -13,6 +14,7 @@ use music_varnisher::backend::cover::load_cover;
 use music_varnisher::backend::genre_lookup::MAX_GENRES;
 use music_varnisher::backend::id3_wrapper::{TagChanges, write_tag_changes};
 use music_varnisher::backend::lyrics::load_lyrics;
+use music_varnisher::backend::missing_list::{MissingList, update_missing_list};
 use music_varnisher::backend::video_list::{OfficialVideo, update_video_list};
 use music_varnisher::message::{Message, raw};
 use music_varnisher::paths::{
@@ -60,8 +62,9 @@ pub async fn check_library_folder(req: CheckFolderRequest) -> Result<FolderRepor
 #[tauri::command]
 pub async fn copy_to_destination(
     app: tauri::AppHandle,
-    req: RepairRequest,
+    mut req: RepairRequest,
 ) -> Result<RepairResult, Message> {
+    req.missing_file = missing_list_path(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         copy_to_destination_impl(req, |progress| {
             let _ = app.emit(PROGRESS_EVENT, progress);
@@ -74,8 +77,9 @@ pub async fn copy_to_destination(
 #[tauri::command]
 pub async fn repair_in_place(
     app: tauri::AppHandle,
-    req: RepairRequest,
+    mut req: RepairRequest,
 ) -> Result<RepairResult, Message> {
+    req.missing_file = missing_list_path(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         repair_in_place_impl(req, |progress| {
             let _ = app.emit(PROGRESS_EVENT, progress);
@@ -562,6 +566,7 @@ pub fn copy_to_destination_impl(
         official_videos: plan.videos.len(),
         skipped_files: skipped.map(|p| p.to_string_lossy().into_owned()).collect(),
         error: None,
+        list_problem: None,
     };
     let list_file = expand_tilde(req.official_videos_file.trim());
     update_video_list(&list_file, plan.videos, &HashMap::new())?;
@@ -590,9 +595,14 @@ pub fn copy_to_destination_impl(
         }
         if let Err(e) = copy_to_new_file(job) {
             result.error = Some(stopped(folder, e));
-            return Ok(result);
+            break;
         }
         result.files += 1;
+    }
+    let copied = &plan.jobs[..result.files];
+    result.list_problem = update_missing(&req, |list| record_copies(list, &req, &library, copied));
+    if result.error.is_some() {
+        return Ok(result);
     }
     result.folders = plan
         .jobs
@@ -666,6 +676,7 @@ pub fn repair_in_place_impl(
         official_videos,
         skipped_files: Vec::new(),
         error: None,
+        list_problem: None,
     };
     for (done, (folder, jobs)) in by_folder.iter().enumerate() {
         let name = folder.file_name().unwrap_or_default().to_string_lossy();
@@ -681,12 +692,20 @@ pub fn repair_in_place_impl(
                 folder = name.as_ref(),
                 reason = e
             ));
-            return Ok(result);
+            break;
         }
         result.files += jobs.len();
     }
-    if let Err(e) = move_folders(&library, &contents, &plan.dirs, &by_folder) {
+    if result.error.is_none()
+        && let Err(e) = move_folders(&library, &contents, &plan.dirs, &by_folder)
+    {
         result.error = Some(msg!("backend.error.movingFailed", reason = e));
+    }
+    let is_done = result.error.is_none();
+    result.list_problem = update_missing(&req, |list| {
+        record_repaired(list, &req, &library, &by_folder, is_done)
+    });
+    if !is_done {
         return Ok(result);
     }
     on_progress(ExecuteProgress {
@@ -771,6 +790,100 @@ fn replace_with_tagged(folder: &Path, job: &CopyJob) -> Result<(), Box<dyn std::
     replaced
 }
 
+/// Tags of a single file. As always, its modification time stays.
+pub fn write_tags_in_place(file: &Path, tags: TagChanges) -> Result<(), Message> {
+    let job = CopyJob {
+        source: file.to_owned(),
+        target: file.to_owned(),
+        folder: None,
+        tags,
+    };
+    replace_with_tagged(file.parent().unwrap_or(Path::new("")), &job).map_err(|e| {
+        msg!(
+            "backend.reason.cannotTag",
+            path = file,
+            reason = Message::from_error(e)
+        )
+    })
+}
+
+/// The songs are fine without the list, so a problem with it is only reported.
+fn update_missing(req: &RepairRequest, update: impl FnOnce(&mut MissingList)) -> Option<Message> {
+    if req.missing_file.as_os_str().is_empty() {
+        return None;
+    }
+    update_missing_list(&req.missing_file, update).err()
+}
+
+/// Only what was copied, at its new place.
+fn record_copies(list: &mut MissingList, req: &RepairRequest, library: &Path, copied: &[CopyJob]) {
+    let targets: HashMap<&Path, &Path> = copied
+        .iter()
+        .map(|j| (j.source.as_path(), j.target.as_path()))
+        .collect();
+    let folders: HashSet<&Path> = copied.iter().filter_map(|j| j.target.parent()).collect();
+    for path in targets.values().chain(&folders) {
+        list.forget_saved(path);
+    }
+    for (name, search) in &req.searches {
+        let source = library.join(name);
+        let first = copied
+            .iter()
+            .find(|j| j.source.parent() == Some(&source) && is_audio_and_supported(&j.source));
+        if let Some(folder) = first.and_then(|j| j.target.parent()) {
+            record_search(list, search, folder, |file| {
+                targets
+                    .get(source.join(file).as_path())
+                    .map(|t| t.to_path_buf())
+            });
+        }
+    }
+}
+
+/// Follows the songs to where they are now, also if it stopped halfway.
+fn record_repaired(
+    list: &mut MissingList,
+    req: &RepairRequest,
+    library: &Path,
+    jobs: &BTreeMap<PathBuf, Vec<CopyJob>>,
+    is_done: bool,
+) {
+    let place_of = |job: &CopyJob| -> PathBuf {
+        if is_done {
+            return job.target.clone();
+        }
+        // Names can be swapped, then a file is there but it may be another one
+        let candidates = [job.target.clone(), job.renamed(), job.source.clone()];
+        let is_unchanged = job.source.exists();
+        let found = candidates.into_iter().find(|p| p.exists());
+        found
+            .filter(|_| !is_unchanged)
+            .unwrap_or_else(|| job.source.clone())
+    };
+    let mut renamed: HashMap<PathBuf, PathBuf> = HashMap::new();
+    for job in jobs.values().flatten() {
+        let place = place_of(job);
+        if place == job.source {
+            continue;
+        }
+        if let (Some(old), Some(new)) = (job.source.parent(), place.parent())
+            && old != new
+            && is_audio_and_supported(&place)
+        {
+            renamed.insert(old.to_owned(), new.to_owned());
+        }
+        renamed.insert(job.source.clone(), place);
+    }
+    list.follow(&renamed);
+    let now = |path: PathBuf| renamed.get(&path).cloned().unwrap_or(path);
+    for (name, search) in &req.searches {
+        let source = library.join(name);
+        record_search(list, search, &now(source.clone()), |file| {
+            Some(now(source.join(file))).filter(|p| p.exists())
+        });
+    }
+}
+
 /// Renames files in an order where no name is still in use, e.g. if tracks swap numbers.
 fn rename_all(folder: &Path, mut pending: Vec<(PathBuf, PathBuf)>) -> Result<(), Message> {
     while !pending.is_empty() {
@@ -848,7 +961,7 @@ fn copy_file(job: &CopyJob, target: &Path) -> Result<(), Box<dyn std::error::Err
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::CheckSettings;
+    use crate::types::{CheckSettings, FolderSearch, SearchedSong, SongOutcome};
     use music_varnisher::actions::cover_art::{CoverChoice, option_from_image};
     use music_varnisher::actions::library_repair::{
         FixKind, NumberSource, RepairDecisions, TrackEdit,
@@ -856,6 +969,7 @@ mod tests {
     use music_varnisher::actions::name_shortener::default_noise_words;
     use music_varnisher::backend::cover::{CoverRef, CoverSource, test_image, to_cover};
     use music_varnisher::backend::id3_wrapper::{read_cover_data, read_track_tags};
+    use music_varnisher::backend::missing_list::{MissingState, read_missing_list};
     use std::time::{Duration, SystemTime};
 
     struct TempDir(PathBuf);
@@ -957,6 +1071,8 @@ mod tests {
                 .map(|f| (f.to_string(), RepairDecisions::default()))
                 .collect(),
             official_videos_file: root.0.join("videos.json").to_string_lossy().into_owned(),
+            searches: HashMap::new(),
+            missing_file: root.0.join("missing.json"),
         }
     }
 
@@ -1057,6 +1173,106 @@ mod tests {
             files,
             ["03. R.mp3", "Extra/01. E.mp3", "T001-P.mp3", "T002-Q.mp3"]
         );
+    }
+
+    /// Genres and the lyrics of the songs weren't found
+    fn searched(mut req: RepairRequest, folder: &str, files: &[&str]) -> RepairRequest {
+        let song = |file: &&str| SearchedSong {
+            file: file.to_string(),
+            artist: "Band".to_owned(),
+            title: "Song".to_owned(),
+            album: None,
+            outcome: SongOutcome::Missing,
+        };
+        let search = FolderSearch {
+            genres_missing: Some(true),
+            songs: files.iter().map(song).collect(),
+            ..Default::default()
+        };
+        req.searches.insert(folder.to_owned(), search);
+        req
+    }
+
+    /// Relative to the root of the test
+    fn missing_paths(root: &TempDir) -> Vec<String> {
+        let list = read_missing_list(&root.0.join("missing.json")).unwrap();
+        let relative = |p: &Path| p.strip_prefix(&root.0).unwrap().to_owned();
+        let mut paths: Vec<String> = list
+            .entries
+            .iter()
+            .map(|e| relative(&e.path).to_string_lossy().into_owned())
+            .collect();
+        paths.sort();
+        paths
+    }
+
+    #[test]
+    fn what_was_not_found_is_remembered_for_the_copies() {
+        let root = create_library("missing-copy");
+        let library = root.0.join("Library");
+        let req = with_action(request(&root, &["Broken", "Fine"]), "track_sorting");
+        let req = searched(req, "Broken", &["01. Band - X.mp3", "02. Y.mp3"]);
+        let mut req = searched(req, "Fine", &["01. One.mp3"]);
+        // Not copied, so not listed
+        let left_out = TrackEdit {
+            left_out: true,
+            ..Default::default()
+        };
+        let broken = req.decisions.get_mut("Broken").unwrap();
+        broken.tracks.insert("02. Y.mp3".to_owned(), left_out);
+        let copied = ["Copy/Broken", "Copy/Broken/T001-X.mp3"];
+
+        // "Fine" fails
+        let result = copy_to_destination_impl(req.clone(), |progress| {
+            if progress.message.to_string().contains("Fine") {
+                let _ = fs::remove_file(library.join("Fine/01. One.mp3"));
+            }
+        })
+        .unwrap();
+        assert!(result.error.is_some() && result.list_problem.is_none());
+        assert_eq!(missing_paths(&root), copied);
+
+        // What was filled in belongs to files that are gone
+        let list = root.0.join("missing.json");
+        update_missing_list(&list, |l| l.entries[0].state = MissingState::Saved).unwrap();
+        fs::remove_dir_all(root.0.join("Copy")).unwrap();
+        req.decisions.remove("Fine");
+        copy(req);
+        assert_eq!(missing_paths(&root), copied);
+        let entries = read_missing_list(&list).unwrap().entries;
+        assert!(entries.iter().all(|e| e.state == MissingState::Open));
+    }
+
+    #[test]
+    fn what_was_not_found_follows_songs_and_folders_in_place() {
+        let root = create_library("missing-in-place");
+        let files = ["01. Band - X.mp3", "02. Y.mp3"];
+        let req = with_action(request(&root, &["Broken"]), "artist_album_folders");
+        let req = with_action(searched(req, "Broken", &files), "track_sorting");
+        let result = repair_in_place_impl(req, |_| {}).unwrap();
+        assert_eq!((result.error, result.list_problem), (None, None));
+        let expected = [
+            "Library/Band/Album",
+            "Library/Band/Album/T001-X.mp3",
+            "Library/Band/Album/T002-Y.mp3",
+        ];
+        assert_eq!(missing_paths(&root), expected);
+
+        // Already listed, and moved again without another search
+        let mut req = request(&root, &["Band/Album"]);
+        req.settings.actions.push("artist_album_folders".to_owned());
+        let decisions = req.decisions.get_mut("Band/Album").unwrap();
+        decisions.album = Some("Other".to_owned());
+        repair_in_place_impl(req, |_| {}).unwrap();
+        let expected = expected.map(|p| p.replace("Album", "Other"));
+        assert_eq!(missing_paths(&root), expected);
+
+        // A broken list is no reason to stop
+        fs::write(root.0.join("missing.json"), "broken").unwrap();
+        let req = searched(request(&root, &["Fine"]), "Fine", &["01. One.mp3"]);
+        let result = copy(req);
+        assert!(result.list_problem.is_some());
+        assert_eq!(result.folders, 1);
     }
 
     #[test]

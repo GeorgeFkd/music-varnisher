@@ -1,9 +1,10 @@
 //! Looks up one album, its cover or its lyrics online. The UI asks for them one by one in the background,
 //! so it can show the results as they arrive and stop at any time.
 
+use crate::missing::{has_own_genres, missing_list_path};
 use crate::types::{
     AlbumLookup, AlbumLookupRequest, CoverLookup, CoverLookupRequest, GenreLookup,
-    GenreLookupRequest, LyricsLookup, LyricsLookupRequest,
+    GenreLookupRequest, LyricsLookup, LyricsLookupRequest, SearchedSong, SongOutcome,
 };
 use music_varnisher::actions::album_tagger::get_track_queries;
 use music_varnisher::actions::cover_art::option_from_image;
@@ -85,8 +86,22 @@ pub async fn look_up_cover(req: CoverLookupRequest) -> Result<CoverLookup, Messa
 }
 
 #[tauri::command]
-pub async fn look_up_genres(req: GenreLookupRequest) -> Result<GenreLookup, Message> {
+pub async fn look_up_genres(
+    app: tauri::AppHandle,
+    req: GenreLookupRequest,
+) -> Result<GenreLookup, Message> {
+    let missing_file = missing_list_path(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let folder = expand_tilde(req.parent_folder.trim()).join(&req.folder);
+        if has_own_genres(&missing_file, &folder) {
+            return GenreLookup {
+                genres: Vec::new(),
+                from_artist: false,
+                is_own: true,
+                message: Some(msg!("backend.missing.ownGenres")),
+                service_failed: false,
+            };
+        }
         let cache_dir = expand_tilde(&req.cache_file).with_file_name("genres");
         let found = find_genres_cached(
             &MusicBrainz,
@@ -100,12 +115,14 @@ pub async fn look_up_genres(req: GenreLookupRequest) -> Result<GenreLookup, Mess
             Ok(found) => GenreLookup {
                 genres: found.genres,
                 from_artist: found.from_artist,
+                is_own: false,
                 message: None,
                 service_failed,
             },
             Err(e) => GenreLookup {
                 genres: Vec::new(),
                 from_artist: false,
+                is_own: false,
                 message: Some(e.into_message()),
                 service_failed,
             },
@@ -133,6 +150,7 @@ fn look_up_lyrics_impl(
     let cache_dir = expand_tilde(&req.cache_file).with_file_name("lyrics");
 
     let mut found = BTreeMap::new();
+    let mut songs = Vec::new();
     let (mut timed, mut plain, mut instrumental, mut missing) = (0usize, 0usize, 0usize, 0usize);
     let mut error = None;
     for track in req.tracks {
@@ -141,26 +159,44 @@ fn look_up_lyrics_impl(
         }
         let song = SongQuery {
             seconds: read_duration_seconds(&dir.join(&track.file)),
-            artist: track.artist,
-            title: track.title,
-            album: track.album,
+            artist: track.artist.clone(),
+            title: track.title.clone(),
+            album: track.album.clone(),
         };
-        match find_lyrics_cached(catalog, &cache_dir, &song) {
+        let file = track.file.clone();
+        let outcome = match find_lyrics_cached(catalog, &cache_dir, &song) {
             Ok(LyricsAnswer::Found(lyrics)) => {
-                match lyrics.state {
-                    LyricsState::Timed => timed += 1,
-                    _ => plain += 1,
+                let is_timed = lyrics.state == LyricsState::Timed;
+                found.insert(file.clone(), lyrics);
+                if is_timed {
+                    timed += 1;
+                    SongOutcome::Found
+                } else {
+                    plain += 1;
+                    SongOutcome::Plain
                 }
-                found.insert(track.file, lyrics);
             }
-            Ok(LyricsAnswer::Instrumental) => instrumental += 1,
-            Ok(LyricsAnswer::NotFound) | Err(LookupError::NoMatch(_)) => missing += 1,
+            Ok(LyricsAnswer::Instrumental) => {
+                instrumental += 1;
+                SongOutcome::Found
+            }
+            Ok(LyricsAnswer::NotFound) | Err(LookupError::NoMatch(_)) => {
+                missing += 1;
+                SongOutcome::Missing
+            }
             // The other tracks would most likely fail as well
             Err(LookupError::Catalog(e)) => {
                 error = Some(e);
                 break;
             }
-        }
+        };
+        songs.push(SearchedSong {
+            file,
+            artist: track.artist,
+            title: track.title,
+            album: track.album,
+            outcome,
+        });
     }
 
     let counts = [
@@ -181,6 +217,7 @@ fn look_up_lyrics_impl(
     parts.extend(error);
     Ok(LyricsLookup {
         found,
+        songs,
         message: msg!("backend.lyrics.summary", parts = parts),
         service_failed,
     })
@@ -233,6 +270,12 @@ mod tests {
             };
             let answer = look_up_lyrics_impl(req, &Catalog).unwrap();
             let files: Vec<String> = answer.found.into_keys().collect();
+            let searched: Vec<SongOutcome> = answer.songs.iter().map(|s| s.outcome).collect();
+            let expected: &[SongOutcome] = match answer.service_failed {
+                true => &[SongOutcome::Plain],
+                false => &[SongOutcome::Plain, SongOutcome::Missing],
+            };
+            assert_eq!(searched, expected);
             (files, answer.message, answer.service_failed)
         };
         let one = || vec!["One.mp3".to_owned()];

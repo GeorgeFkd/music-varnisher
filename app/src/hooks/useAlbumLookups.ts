@@ -11,6 +11,7 @@ import type {
   LyricsQuery,
   LyricsRef,
   MeasuredGain,
+  SearchedSong,
 } from "../types/musicVarnisher.ts";
 import { errorText, message, type Text } from "../i18n/message.ts";
 
@@ -19,6 +20,8 @@ export type LookupKind = "album" | "cover" | "lyrics" | "volume" | "genres";
 interface Answer {
   /** Passes the result on, null if nothing was found */
   apply: (() => void) | null;
+  /** Tells what was searched, also if nothing was found */
+  report?: () => void;
   message: Text | null;
   serviceFailed: boolean;
   cacheProblem: Text | null;
@@ -164,6 +167,7 @@ export function useAlbumLookups(cacheFile: string, onCancel?: () => void) {
           ...prev,
           [keyOf(lookup.kind, lookup.id)]: state,
         }));
+        answer.report?.();
         answer.apply?.();
       }
 
@@ -250,9 +254,11 @@ export function useAlbumLookups(cacheFile: string, onCancel?: () => void) {
 
   /** Only for albums, as the songs of a playlist each have their own genres. */
   function findGenres(
+    parentFolder: string,
     albums: { id: string; artist: string; album: string }[],
     minVotes: number,
-    onFound: (id: string, genres: string[]) => void
+    onFound: (id: string, genres: string[]) => void,
+    onSearched: (id: string, isMissing: boolean) => void
   ) {
     enqueue(
       albums.map(({ id, artist, album }) => ({
@@ -260,8 +266,15 @@ export function useAlbumLookups(cacheFile: string, onCancel?: () => void) {
         id,
         label: album,
         look: async () => {
-          const { genres, fromArtist, message: reason, serviceFailed } =
-            await lookUpGenres(artist, album, cacheFile, minVotes);
+          const { genres, fromArtist, isOwn, message: reason, serviceFailed } =
+            await lookUpGenres(
+              artist,
+              album,
+              cacheFile,
+              minVotes,
+              parentFolder,
+              id
+            );
           const found = genres.join(", ");
           return {
             message:
@@ -273,6 +286,10 @@ export function useAlbumLookups(cacheFile: string, onCancel?: () => void) {
             serviceFailed,
             cacheProblem: null,
             apply: genres.length > 0 ? () => onFound(id, genres) : null,
+            report:
+              serviceFailed || isOwn
+                ? undefined
+                : () => onSearched(id, genres.length === 0),
           };
         },
       }))
@@ -283,7 +300,8 @@ export function useAlbumLookups(cacheFile: string, onCancel?: () => void) {
   function findLyrics(
     parentFolder: string,
     folders: { id: string; name: string; tracks: LyricsQuery[] }[],
-    onFound: (id: string, found: Record<string, LyricsRef>) => void
+    onFound: (id: string, found: Record<string, LyricsRef>) => void,
+    onSearched: (id: string, songs: SearchedSong[]) => void
   ) {
     enqueue(
       folders.map(({ id, name, tracks }) => ({
@@ -291,7 +309,7 @@ export function useAlbumLookups(cacheFile: string, onCancel?: () => void) {
         id,
         label: name,
         look: async () => {
-          const { found, ...rest } = await lookUpLyrics(
+          const { found, songs, ...rest } = await lookUpLyrics(
             parentFolder,
             name,
             tracks,
@@ -302,6 +320,7 @@ export function useAlbumLookups(cacheFile: string, onCancel?: () => void) {
             ...rest,
             cacheProblem: null,
             apply: hasFound ? () => onFound(id, found) : null,
+            report: () => onSearched(id, songs),
           };
         },
       }))

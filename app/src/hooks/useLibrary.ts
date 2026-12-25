@@ -5,6 +5,7 @@ import {
   checkLibrary,
   checkLibraryFolder,
   copyToDestination,
+  recordMissing,
   repairInPlace,
   stopMeasuringVolume,
 } from "../api/musicVarnisher.ts";
@@ -14,6 +15,7 @@ import type {
   Fix,
   FixKind,
   FolderReport,
+  FolderSearch,
   GlobalSettings,
   RepairDecisions,
   RepairResult,
@@ -68,6 +70,13 @@ const NO_DECISIONS: RepairDecisions = {
   destination: null,
 };
 
+const NO_SEARCH: FolderSearch = {
+  artist: null,
+  album: null,
+  genresMissing: null,
+  songs: [],
+};
+
 const NO_EDIT: TrackEdit = { title: null, number: null, leftOut: false };
 
 /** Fixes, and what was typed in, which is written without being a problem. */
@@ -118,7 +127,8 @@ interface CheckInfo {
   settings: CheckSettings;
 }
 
-export function useLibrary(mv: MusicVarnisher) {
+/** `onMissingChanged` is called when the list of the Repair page has changed. */
+export function useLibrary(mv: MusicVarnisher, onMissingChanged: () => void) {
   const [check, setCheck] = useState<CheckInfo | null>(null);
   const [folders, setFolders] = useState<LibraryFolder[]>([]);
   const lookups = useAlbumLookups(mv.albumCacheFile);
@@ -141,6 +151,8 @@ export function useLibrary(mv: MusicVarnisher) {
   const searchedLyrics = useRef<Record<string, string>>({});
   const searchedGenres = useRef<Record<string, string>>({});
   const searchedAlbums = useRef<Set<string>>(new Set());
+  // What the lookups answered, for the list of the Repair page
+  const searches = useRef<Record<string, FolderSearch>>({});
   // Measured once per check, as the songs don't change in the meantime
   const measuredFolders = useRef<Set<string>>(new Set());
   // Folders that are left out of lookups and repairing
@@ -176,6 +188,7 @@ export function useLibrary(mv: MusicVarnisher) {
     searchedCovers.current = {};
     searchedLyrics.current = {};
     searchedGenres.current = {};
+    searches.current = {};
     setIgnored({});
     updateCheck(null);
     updateFolders(() => []);
@@ -183,9 +196,25 @@ export function useLibrary(mv: MusicVarnisher) {
     setErrorMessage(null);
   }
 
+  /** Songs that are copied are only listed once the copies exist. */
+  function recordSearch(name: string, patch: Partial<FolderSearch>) {
+    const search = { ...NO_SEARCH, ...searches.current[name], ...patch };
+    searches.current[name] = search;
+    const info = latestCheck.current;
+    if (!info?.settings.inPlace) return;
+    recordMissing(info.libraryFolder, name, search)
+      .then(onMissingChanged)
+      .catch((err) => setErrorMessage(errorText(err)));
+  }
+
   function isLookupOn(kind: LookupKind): boolean {
     const actions = latestCheck.current?.settings.actions ?? [];
     return lookupsThatAreOn(actions).includes(kind);
+  }
+
+  function forgetSearch(name: string, patch: Partial<FolderSearch>) {
+    const search = searches.current[name];
+    if (search) searches.current[name] = { ...search, ...patch };
   }
 
   /** Stops a lookup that wasn't finished, so that it can be started again later. */
@@ -193,8 +222,14 @@ export function useLibrary(mv: MusicVarnisher) {
     (kind === "volume" ? measuring : lookups).skip(kind, name);
     if (kind === "album") searchedAlbums.current.delete(name);
     if (kind === "cover") delete searchedCovers.current[name];
-    if (kind === "genres") delete searchedGenres.current[name];
-    if (kind === "lyrics") delete searchedLyrics.current[name];
+    if (kind === "genres") {
+      delete searchedGenres.current[name];
+      forgetSearch(name, { genresMissing: null });
+    }
+    if (kind === "lyrics") {
+      delete searchedLyrics.current[name];
+      forgetSearch(name, { songs: [] });
+    }
     if (kind === "volume") measuredFolders.current.delete(name);
   }
 
@@ -216,8 +251,9 @@ export function useLibrary(mv: MusicVarnisher) {
 
   /** Looks for the genres of albums with known names, once for every name. */
   function findMissingGenres(reports: { name: string; report: FolderReport }[]) {
-    if (!isLookupOn("genres")) return;
-    const albums = [];
+    const libraryFolder = latestCheck.current?.libraryFolder;
+    if (!libraryFolder || !isLookupOn("genres")) return;
+    const albums: { id: string; artist: string; album: string }[] = [];
     for (const { name, report } of reports) {
       // Only set for albums, as the songs of a playlist each have their own genres
       const query = report.coverSearch;
@@ -227,9 +263,18 @@ export function useLibrary(mv: MusicVarnisher) {
       albums.push({ id: name, ...query });
     }
     lookups.findGenres(
+      libraryFolder,
       albums,
       mv.global.genreMinVotes,
-      (name, genres) => void recheck(name, { onlineGenres: genres })
+      (name, genres) => void recheck(name, { onlineGenres: genres }),
+      (name, genresMissing) => {
+        const names = albums.find((a) => a.id === name);
+        recordSearch(name, {
+          artist: names?.artist ?? null,
+          album: names?.album ?? null,
+          genresMissing,
+        });
+      }
     );
   }
 
@@ -249,7 +294,8 @@ export function useLibrary(mv: MusicVarnisher) {
     lookups.findLyrics(
       libraryFolder,
       missing,
-      (name, found) => void recheck(name, { onlineLyrics: found })
+      (name, found) => void recheck(name, { onlineLyrics: found }),
+      (name, songs) => recordSearch(name, { songs })
     );
   }
 
@@ -422,6 +468,11 @@ export function useLibrary(mv: MusicVarnisher) {
           return report && isLatest ? { ...folder, report } : folder;
         })
       );
+      if (settings.inPlace && !check.settings.inPlace) {
+        for (const name of Object.keys(searches.current)) {
+          if (!ignored[name]) recordSearch(name, {});
+        }
+      }
       startLookups(latestFolders.current.filter((f) => !ignored[f.name]));
     } catch (err) {
       // The folders would not match the setting anymore
@@ -453,14 +504,12 @@ export function useLibrary(mv: MusicVarnisher) {
       delete searchedCovers.current[name];
     }
     if ("album" in patch || "artist" in patch || patch.kind) {
-      lookups.skip("genres", name);
+      forgetLookup("genres", name);
       patch = { ...patch, onlineGenres: null };
-      delete searchedGenres.current[name];
     }
     if ("artist" in patch || patch.kind || changesTitles) {
-      lookups.skip("lyrics", name);
+      forgetLookup("lyrics", name);
       patch = { ...patch, onlineLyrics: {} };
-      delete searchedLyrics.current[name];
     }
     setResult(null);
     setErrorMessage(null);
@@ -599,16 +648,22 @@ export function useLibrary(mv: MusicVarnisher) {
     setIsBusy(true);
     try {
       const videos = mv.officialVideosFile;
+      const decisions = decisionsToApply();
+      const searched = Object.fromEntries(
+        Object.entries(searches.current).filter(([name]) => name in decisions)
+      );
       const written = settings.inPlace
-        ? await repairInPlace(settings, decisionsToApply(), videos)
+        ? await repairInPlace(settings, decisions, searched, videos)
         : await copyToDestination(
             settings,
             mv.global.destinationFolder,
-            decisionsToApply(),
+            decisions,
+            searched,
             videos
           );
       // What was checked has changed
       if (settings.inPlace) clearCheck();
+      onMissingChanged();
       setResult({ ...written, inPlace: settings.inPlace });
     } catch (err) {
       setErrorMessage(errorText(err));
@@ -616,6 +671,19 @@ export function useLibrary(mv: MusicVarnisher) {
       setIsBusy(false);
       setProgress(null);
     }
+  }
+
+  /** The Repair page has changed songs of this folder. */
+  async function folderChanged(folder: string) {
+    const clean = (path: string) => path.replaceAll("\\", "/").replace(/\/+$/, "");
+    const root = clean(latestCheck.current?.libraryFolder ?? "");
+    const name = clean(folder).slice(root.length + 1);
+    if (!root || clean(folder) !== `${root}/${name}` || !folderNamed(name)) return;
+    // It was measured with the files as they were
+    forgetLookup("volume", name);
+    await recheck(name, { measuredGain: null });
+    const changed = folderNamed(name);
+    if (changed && !ignored[name]) measureMissingVolumes([changed]);
   }
 
   function isActionOn(name: string): boolean {
@@ -636,6 +704,7 @@ export function useLibrary(mv: MusicVarnisher) {
     pickDestination,
     runCheck,
     isActionOn,
+    folderChanged,
     toggleAction,
     importSettings,
     setInPlace,

@@ -11,7 +11,7 @@ use id3::{
 use crate::backend::{
     cover::{Cover, CoverInfo, describe_cover},
     loudness::{ReplayGain, parse_gain},
-    lyrics::{Lyrics, LyricsState},
+    lyrics::{Lyrics, LyricsState, is_instrumental_note},
     tag_rules::{FrameKey, id3v1_text, rule_frames},
 };
 
@@ -60,10 +60,57 @@ fn find_lyrics_state(tag: &Tag) -> LyricsState {
         return LyricsState::Timed;
     }
     tag.lyrics()
+        .filter(|l| !is_instrumental_note(&l.text))
         .filter_map(|l| Lyrics::parse(&l.text))
         .map(|l| l.state())
         .max()
         .unwrap_or_default()
+}
+
+const LANGUAGE: &str = "TLAN";
+/// The code for "no linguistic content"
+const NO_LANGUAGE: &str = "zxx";
+/// The ones of the original list of genres
+const INSTRUMENTAL_GENRES: [&str; 3] = ["instrumental", "instrumental pop", "instrumental rock"];
+
+fn has_no_language(tag: &Tag) -> bool {
+    let languages: Vec<&str> = tag
+        .get(LANGUAGE)
+        .and_then(|frame| frame.content().text())
+        .map(|text| text.split('\0').map(str::trim).collect())
+        .unwrap_or_default();
+    !languages.is_empty()
+        && languages
+            .iter()
+            .all(|l| l.eq_ignore_ascii_case(NO_LANGUAGE))
+}
+
+/// There is no tag that is only for this, so programs write it in different ways.
+fn is_instrumental(tag: &Tag) -> bool {
+    let has_genre = || {
+        let genres = tag.genres_parsed();
+        genres
+            .iter()
+            .any(|g| INSTRUMENTAL_GENRES.contains(&g.trim().to_lowercase().as_str()))
+    };
+    has_no_language(tag)
+        || tag.lyrics().any(|l| is_instrumental_note(&l.text))
+        // Often the genre is the one of the album, not of every song
+        || (find_lyrics_state(tag) == LyricsState::None && has_genre())
+}
+
+/// The text of the lyrics, with the times if they are in the text.
+pub fn read_lyrics_text(file: &Path) -> Result<Option<String>, ErrorType> {
+    let tag = match Tag::read_from_path(file) {
+        Ok(tag) => tag,
+        Err(e) if matches!(e.kind, id3::ErrorKind::NoTag) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let texts = tag
+        .lyrics()
+        .filter(|l| !is_instrumental_note(&l.text))
+        .filter_map(|l| Lyrics::parse(&l.text));
+    Ok(texts.max_by_key(Lyrics::state).map(|l| l.text))
 }
 
 /// Timed lyrics are written to both tags, as few players read the one that is meant for them.
@@ -135,6 +182,8 @@ pub struct TrackTags {
     pub number: Option<TrackNumber>,
     pub cover: Option<CoverInfo>,
     pub lyrics: LyricsState,
+    /// The tags say that it has no words
+    pub is_instrumental: bool,
     /// ReplayGain of the album, in hundredths of a dB
     pub album_gain: Option<i32>,
     /// ReplayGain of the track on its own, in hundredths of a dB
@@ -159,6 +208,7 @@ pub fn read_track_tags(file: &Path) -> Result<TrackTags, ErrorType> {
         number: tag.track().and_then(|n| TrackNumber::try_from(n).ok()),
         cover: find_cover(&tag).map(|p| describe_cover(&p.data)),
         lyrics: find_lyrics_state(&tag),
+        is_instrumental: is_instrumental(&tag),
         album_gain: find_gain(&tag, ALBUM_GAIN),
         track_gain: find_gain(&tag, TRACK_GAIN),
         frames: rule_frames(&tag)
@@ -219,6 +269,8 @@ pub struct TagChanges {
     pub remove: Vec<FrameKey>,
     /// Replace all genres
     pub genres: Option<Vec<String>>,
+    /// Marks the song as one without words, or removes that mark
+    pub instrumental: Option<bool>,
 }
 
 impl TagChanges {
@@ -261,6 +313,13 @@ pub fn write_tag_changes(file: &Path, changes: &TagChanges) -> Result<(), ErrorT
     }
     if let Some(genres) = &changes.genres {
         tag.set_text_values("TCON", genres);
+    }
+    match changes.instrumental {
+        Some(true) => tag.set_text(LANGUAGE, NO_LANGUAGE),
+        Some(false) if has_no_language(&tag) => {
+            tag.remove(LANGUAGE);
+        }
+        _ => {}
     }
     write_tag(&tag, file)
 }
@@ -373,6 +432,53 @@ mod tests {
         tag.extend(field(comment, 30));
         tag.push(255);
         tag
+    }
+
+    #[test]
+    fn instrumental_songs_are_recognised() {
+        let with = |change: &dyn Fn(&mut Tag)| {
+            let mut tag = Tag::new();
+            change(&mut tag);
+            is_instrumental(&tag)
+        };
+        let lyrics = |tag: &mut Tag, text: &str| {
+            tag.add_frame(LyricsFrame {
+                lang: "XXX".to_owned(),
+                description: String::new(),
+                text: text.to_owned(),
+            });
+        };
+        assert!(!with(&|_| {}));
+        for (language, expected) in [
+            ("zxx", true),
+            ("ZXX", true),
+            ("eng", false),
+            ("eng\0zxx", false),
+        ] {
+            assert_eq!(
+                with(&|t| t.set_text("TLAN", language)),
+                expected,
+                "{language:?}"
+            );
+        }
+        for (genre, expected) in [
+            ("Instrumental", true),
+            ("(33)", true),
+            ("ambient\0Instrumental Rock", true),
+            ("ambient", false),
+        ] {
+            assert_eq!(with(&|t| t.set_text("TCON", genre)), expected, "{genre:?}");
+        }
+        // The genre is wrong if there are words
+        assert!(!with(&|t| {
+            t.set_text("TCON", "Instrumental");
+            lyrics(t, "La la");
+        }));
+        assert!(with(&|t| lyrics(t, "[ti:Song]\n[au: Instrumental]")));
+        assert!(!with(&|t| lyrics(t, "[au: instrumental]\nLa la")));
+        let mut tag = Tag::new();
+        lyrics(&mut tag, "[au: instrumental]");
+        assert_eq!(find_lyrics_state(&tag), LyricsState::None);
     }
 
     #[test]
