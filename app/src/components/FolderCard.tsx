@@ -5,33 +5,36 @@ import type { Fix, FolderKind } from "../types/musicVarnisher.ts";
 import {
   folderState,
   problemCount,
-  type LibraryRepair,
-  type RepairFolderEntry,
-} from "../hooks/useLibraryRepair";
+  type Library,
+  type LibraryFolder,
+} from "../hooks/useLibrary";
 import { lookupState } from "../hooks/useAlbumLookups";
 import { CoverChoices } from "./CoverChoices";
 import { IgnoreButtons } from "./IgnoreButtons";
 import ignoreStyles from "./IgnoreButtons.module.css";
 import { LookupNote } from "./LookupNote";
 import { NameChoices } from "./NameChoices";
-import styles from "./RepairFolder.module.css";
+import { SongTable } from "./SongTable";
+import styles from "./FolderCard.module.css";
 
-export interface RepairFolderProps {
-  folder: RepairFolderEntry;
-  repair: LibraryRepair;
+export interface FolderCardProps {
+  folder: LibraryFolder;
+  library: Library;
+  inPlace: boolean;
+  destination: string;
 }
 
 /** Searches the Cover Art Archive for this folder, when the user asks for it. */
 function CoverSearch({
   folder,
-  repair,
+  library,
 }: {
   folder: string;
-  repair: LibraryRepair;
+  library: Library;
 }) {
   const { t } = useTranslation();
-  const report = repair.folders.find((f) => f.name === folder)?.report;
-  const state = lookupState(repair.lookups.states, "cover", folder);
+  const report = library.folders.find((f) => f.name === folder)?.report;
+  const state = lookupState(library.lookups.states, "cover", folder);
   const hasCoverFix = report?.fixes.some((fix) => fix.kind === "cover");
   const query = report?.coverSearch;
   return (
@@ -39,19 +42,19 @@ function CoverSearch({
       <button
         type="button"
         className={styles.searchBtn}
-        disabled={!query || repair.isBusy || state?.status === "pending"}
+        disabled={!query || library.isBusy || state?.status === "pending"}
         title={
           query
-            ? t("repair.searchesFor", query)
-            : t("repair.needsNamesHint")
+            ? t("library.searchesFor", query)
+            : t("library.needsNamesHint")
         }
-        onClick={() => repair.searchCover(folder)}
+        onClick={() => library.searchCover(folder)}
       >
-        {t("repair.searchCover")}
+        {t("library.searchCover")}
       </button>
       {!query && (
         <span className={styles.note}>
-          {t("repair.needsNames")}
+          {t("library.needsNames")}
         </span>
       )}
       {/* Otherwise the cover fix shows it */}
@@ -62,11 +65,16 @@ function CoverSearch({
   );
 }
 
-export function RepairFolder({ folder, repair }: RepairFolderProps) {
+export function FolderCard({
+  folder,
+  library,
+  inPlace,
+  destination,
+}: FolderCardProps) {
   const { t } = useTranslation();
   const { name, report, initialState } = folder;
   const state = folderState(report);
-  const isIgnored = Boolean(repair.ignored[name]);
+  const isIgnored = Boolean(library.ignored[name]);
   const folderClass = [
     styles.folder,
     state === "choice" && !isIgnored ? styles.needsChoice : "",
@@ -84,86 +92,103 @@ export function RepairFolder({ folder, repair }: RepairFolderProps) {
         <span className={styles.name} title={name}>
           {name}
         </span>
-        <span className={styles.badge}>{t("repair.tracks", { count: report.trackCount })}</span>
-        <span className={`${styles.badge} ${styles[state]}`}>
-          {state === "choice" && t("repair.needsChoice")}
-          {state === "ready" && 
-            t("repair.problems", { count: problemCount(report) })}
-          {state === "fine" && t("repair.fine")}
-        </span>
+        <span className={styles.badge}>{t("library.tracks", { count: report.trackCount })}</span>
+        {report.unreadable.length > 0 && (
+          <span className={`${styles.badge} ${styles.unreadable}`}>
+            {t("library.unreadableSongs", { count: report.unreadable.length })}
+          </span>
+        )}
+        {(state !== "ready" || problemCount(report) > 0) && (
+          <span className={`${styles.badge} ${styles[state]}`}>
+            {state === "choice" && t("library.needsChoice")}
+            {state === "ready" &&
+              t("library.problems", { count: problemCount(report) })}
+            {state === "fine" && t("library.fine")}
+          </span>
+        )}
         <IgnoreButtons
           isIgnored={isIgnored}
-          disabled={repair.isBusy}
-          onToggle={() => repair.setFolderIgnored(name, !isIgnored)}
-          onOnlyThis={() => repair.ignoreAllBut(name)}
-          onAllButThis={() => repair.ignoreOnly(name)}
+          disabled={library.isBusy}
+          onToggle={() => library.setFolderIgnored(name, !isIgnored)}
+          onOnlyThis={() => library.ignoreAllBut(name)}
+          onAllButThis={() => library.ignoreOnly(name)}
         />
       </summary>
 
       {isIgnored ? (
         <div className={styles.body}>
           <p className={styles.note}>
-            {t("repair.ignored")}
+            {t("library.ignored")}
           </p>
         </div>
       ) : (
         <div className={styles.body}>
           <label className={styles.kind}>
-            {t("repair.kindLabel")}
+            {t("library.kindLabel")}
             <select
               className={styles.select}
               value={report.kind}
-              disabled={repair.isBusy}
+              disabled={library.isBusy}
               onChange={(e) =>
-                repair.decide(name, { kind: e.target.value as FolderKind })
+                library.decide(name, { kind: e.target.value as FolderKind })
               }
             >
-              <option value="album">{t("repair.kind.album")}</option>
-              <option value="playlist">{t("repair.kind.playlist")}</option>
+              <option value="album">{t("library.kind.album")}</option>
+              <option value="playlist">{t("library.kind.playlist")}</option>
             </select>
             {report.kind === "playlist" && (
               <span className={styles.note}>
-                {t("repair.playlistNote")}
+                {t("library.playlistNote")}
               </span>
             )}
           </label>
 
-          {report.kind === "album" && (
-            <CoverSearch folder={name} repair={repair} />
+          {report.kind === "album" && library.isActionOn("cover_art") && (
+            <CoverSearch folder={name} library={library} />
           )}
 
           {report.unreadable.length > 0 && (
             <p className={styles.warning}>
-              {t("repair.unreadable", { files: report.unreadable.join(", ") })}
+              {t("library.unreadable", { files: report.unreadable.join(", ") })}
             </p>
           )}
 
           <LookupNote
             className={styles.note}
             kind="lyrics"
-            state={lookupState(repair.lookups.states, "lyrics", name)}
+            state={lookupState(library.lookups.states, "lyrics", name)}
           />
           <LookupNote
             className={styles.note}
             kind="genres"
-            state={lookupState(repair.lookups.states, "genres", name)}
+            state={lookupState(library.lookups.states, "genres", name)}
           />
           <LookupNote
             className={styles.note}
             kind="volume"
-            state={lookupState(repair.measuring.states, "volume", name)}
+            state={lookupState(library.measuring.states, "volume", name)}
           />
           {report.volumeProblem && (
             <p className={styles.warning}>
-              {t("repair.volumeProblem", {
+              {t("library.volumeProblem", {
                 reason: translate(t, report.volumeProblem),
               })}
             </p>
           )}
 
           {report.fixes.map((fix) => (
-            <FixRow key={fix.kind} folder={name} fix={fix} repair={repair} />
+            <FixRow key={fix.kind} folder={name} fix={fix} library={library} />
           ))}
+          {report.fixes.length === 0 && (
+            <p className={styles.note}>{t("library.noProblemsHere")}</p>
+          )}
+
+          <SongTable
+            folder={folder}
+            library={library}
+            inPlace={inPlace}
+            destination={destination}
+          />
         </div>
       )}
     </details>
@@ -173,16 +198,16 @@ export function RepairFolder({ folder, repair }: RepairFolderProps) {
 interface FixRowProps {
   folder: string;
   fix: Fix;
-  repair: LibraryRepair;
+  library: Library;
 }
 
-function FixRow({ folder, fix, repair }: FixRowProps) {
+function FixRow({ folder, fix, library }: FixRowProps) {
   const { t } = useTranslation();
   const [typedName, setTypedName] = useState<string>("");
   const { kind } = fix;
   const isTag = kind === "artist" || kind === "album";
   const typeLabel =
-    kind === "artist" ? t("repair.typeArtist") : t("repair.typeAlbum");
+    kind === "artist" ? t("library.typeArtist") : t("library.typeAlbum");
   const changes = fix.changes.map(({ before, after }) => ({
     before: translate(t, before),
     after: translate(t, after),
@@ -196,7 +221,7 @@ function FixRow({ folder, fix, repair }: FixRowProps) {
     event.preventDefault();
     const value = typedName.trim();
     if (isTag && value) {
-      repair.choose(folder, kind, { [kind]: value });
+      library.choose(folder, kind, { [kind]: value });
       setTypedName("");
     }
   }
@@ -207,10 +232,10 @@ function FixRow({ folder, fix, repair }: FixRowProps) {
         <input
           type="checkbox"
           checked={fix.enabled}
-          disabled={fix.needsChoice || fix.cover?.isKept || repair.isBusy}
-          onChange={() => repair.toggleFix(folder, kind)}
+          disabled={fix.needsChoice || fix.cover?.isKept || library.isBusy}
+          onChange={() => library.toggleFix(folder, kind)}
         />
-        <strong>{t(`repair.fix.${kind}`)}</strong>
+        <strong>{t(`library.fix.${kind}`)}</strong>
         <span className={styles.note}>{translate(t, fix.problem)}</span>
       </label>
 
@@ -218,26 +243,26 @@ function FixRow({ folder, fix, repair }: FixRowProps) {
         <LookupNote
           className={styles.note}
           kind={kind}
-          state={lookupState(repair.lookups.states, kind, folder)}
+          state={lookupState(library.lookups.states, kind, folder)}
         />
       )}
 
-      {fix.cover && repair.check && (
+      {fix.cover && library.check && (
         <CoverChoices
-          parentFolder={repair.check.libraryFolder}
+          parentFolder={library.check.libraryFolder}
           folder={folder}
           report={fix.cover}
-          disabled={repair.isBusy}
-          onChoose={(cover) => repair.choose(folder, kind, { cover })}
+          disabled={library.isBusy}
+          onChoose={(cover) => library.choose(folder, kind, { cover })}
         />
       )}
 
       {isTag && fix.canChoose && choices.length > 0 && (
         <NameChoices
-          label={t("repair.clickToUse")}
+          label={t("library.clickToUse")}
           names={choices}
           selected={fix.chosenName}
-          onPick={(picked) => repair.choose(folder, kind, { [kind]: picked })}
+          onPick={(picked) => library.choose(folder, kind, { [kind]: picked })}
         />
       )}
 
@@ -254,20 +279,20 @@ function FixRow({ folder, fix, repair }: FixRowProps) {
           <button
             type="submit"
             className={styles.useBtn}
-            disabled={!typedName.trim() || repair.isBusy}
+            disabled={!typedName.trim() || library.isBusy}
           >
-            {t("repair.use")}
+            {t("library.use")}
           </button>
         </form>
       )}
 
       {fix.numberSources.length > 0 && (
         <NameChoices
-          label={t("repair.clickToUse")}
+          label={t("library.clickToUse")}
           names={fix.numberSources}
           selected={fix.chosenNumberSource}
-          labelOf={(source) => t(`repair.numbering.${source}`)}
-          onPick={(numbering) => repair.choose(folder, kind, { numbering })}
+          labelOf={(source) => t(`library.numbering.${source}`)}
+          onPick={(numbering) => library.choose(folder, kind, { numbering })}
         />
       )}
 
@@ -278,7 +303,7 @@ function FixRow({ folder, fix, repair }: FixRowProps) {
           {changes.map((change) => (
             <li key={`${change.before}→${change.after}`}>
               <span className={styles.before}>{change.before}</span>
-              <span className={styles.arrow} aria-label={t("repair.becomes")}>
+              <span className={styles.arrow} aria-label={t("library.becomes")}>
                 →
               </span>
               <span className={styles.after}>{change.after}</span>

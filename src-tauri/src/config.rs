@@ -54,9 +54,12 @@ fn read_config(path: &Path) -> Result<Option<AppConfig>, Message> {
             ));
         }
     };
-    serde_json::from_str(&text)
-        .map(Some)
-        .map_err(|e| msg!("backend.config.invalid", path = path, reason = raw(e)))
+    let mut config: AppConfig = serde_json::from_str(&text)
+        .map_err(|e| msg!("backend.config.invalid", path = path, reason = raw(e)))?;
+    if config.source_folder.is_empty() {
+        config.source_folder = std::mem::take(&mut config.repair_library_folder);
+    }
+    Ok(Some(config))
 }
 
 fn write_config(path: &Path, config: &AppConfig) -> Result<(), Message> {
@@ -122,11 +125,8 @@ mod tests {
         let path = temp_config_path("roundtrip");
         let mut config = AppConfig {
             source_folder: "/music".to_owned(),
-            repair_library_folder: "/old".to_owned(),
-            repair_destination_folder: String::new(),
-            repair_uniform_names: false,
-            repair_artist_album_folders: true,
-            repair_in_place: false,
+            repair_library_folder: String::new(),
+            in_place: true,
             album_cache_file: String::new(),
             official_videos_file: String::new(),
             language: "el".to_owned(),
@@ -152,7 +152,7 @@ mod tests {
         let loaded = read_config(&path).unwrap().unwrap();
         assert_eq!(loaded.source_folder, "/music");
         assert_eq!(loaded.language, "el");
-        assert_eq!(loaded.repair_library_folder, "/old");
+        assert!(loaded.in_place);
         assert_eq!(loaded.global.destination_folder, "/organized");
         assert!(loaded.global.plugins[0].enabled);
         assert_eq!(loaded.global.noise_words, ["karaoke"]);
@@ -166,6 +166,24 @@ mod tests {
         let text = r#"{"sourceFolder":"/music","global":{"destinationFolder":"","plugins":[]}}"#;
         let config: AppConfig = serde_json::from_str(text).unwrap();
         assert_eq!(config.global.noise_words, default_noise_words());
+    }
+
+    #[test]
+    fn config_with_the_folder_of_the_old_repair_page_is_read() {
+        let path = temp_config_path("repair");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for (source, expected) in [("", "/old"), ("/music", "/music")] {
+            let text = format!(
+                r#"{{"sourceFolder":"{source}","repairLibraryFolder":"/old",
+                "repairDestinationFolder":"/copies","repairUniformNames":true,
+                "repairInPlace":true,"global":{{"destinationFolder":"","plugins":[]}}}}"#
+            );
+            fs::write(&path, text).unwrap();
+            let config = read_config(&path).unwrap().unwrap();
+            assert_eq!(config.source_folder, expected);
+            assert!(config.in_place);
+        }
+        clean_up(&path);
     }
 
     #[test]

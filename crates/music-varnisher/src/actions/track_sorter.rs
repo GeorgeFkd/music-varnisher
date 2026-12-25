@@ -4,14 +4,11 @@ use std::{
     path::Path,
 };
 
-use std::path::PathBuf;
-
 use crate::{
     actions::{DirAction, ResultType, RunContext},
     backend::id3_wrapper::{TrackNumber, get_track_number, set_track_number_to},
     paths::get_only_audio_files,
 };
-use std::time::SystemTime;
 
 pub struct TrackSorter;
 
@@ -78,82 +75,6 @@ impl DirAction for TrackSorter {
             );
         }
         Ok("Dry run done, nothing was changed.".to_owned())
-    }
-}
-
-pub struct TrackSortPlanItem {
-    pub entry: PathBuf,
-    pub track_number: u32,
-    pub planned_file_name: String,
-}
-
-impl TrackSorter {
-    fn sort_by_mtime_indexes(entries: &[DirEntry]) -> Vec<usize> {
-        let mut order: Vec<usize> = (0..entries.len()).collect();
-        order.sort_by_cached_key(|&idx| {
-            entries[idx]
-                .metadata()
-                .and_then(|m| m.modified())
-                .unwrap_or(SystemTime::UNIX_EPOCH)
-        });
-        order
-    }
-
-    //It intentionally ignores entries of the form: 10. Track, 1. Track,
-    //We want to see if they are sorted alphabetically so that non
-    //mp3-id3 aware apps can still show them in order.
-    fn sort_by_name_indexes(entries: &[DirEntry]) -> Vec<usize> {
-        let mut order: Vec<usize> = (0..entries.len()).collect();
-        order.sort_by_cached_key(|&idx| entries[idx].file_name());
-        order
-    }
-
-    /// The numbers in the tags, with the index of their track. `None` if one is missing or if
-    /// some are the same, e.g. with two CDs in a folder, as they don't give an order then.
-    fn sort_by_tags(entries: &[DirEntry]) -> Option<Vec<(TrackNumber, usize)>> {
-        let mut numbers = Vec::new();
-        for (idx, entry) in entries.iter().enumerate() {
-            let number = get_track_number(&entry.path()).ok().filter(|n| *n > 0)?;
-            numbers.push((number, idx));
-        }
-        numbers.sort();
-        let are_unique = numbers.windows(2).all(|pair| pair[0].0 != pair[1].0);
-        are_unique.then_some(numbers)
-    }
-
-    /// Computes track numbers and `T{:03}-<name>` filenames without renaming or modifying ID3
-    /// tags on disk. Without usable numbers in the tags, the tracks are numbered by mtime.
-    pub fn plan(entries: &[DirEntry]) -> Vec<TrackSortPlanItem> {
-        let order: Vec<(u32, usize)> = match Self::sort_by_tags(entries) {
-            Some(numbers) => numbers
-                .into_iter()
-                .map(|(n, idx)| (n.into(), idx))
-                .collect(),
-            None => (1..).zip(Self::sort_by_mtime_indexes(entries)).collect(),
-        };
-
-        order
-            .into_iter()
-            .map(|(track_number, idx)| {
-                let entry = &entries[idx];
-                let source_name = entry.file_name().to_string_lossy().into_owned();
-                let planned_name = numbered_name(track_number as usize, &source_name);
-                TrackSortPlanItem {
-                    entry: entry.path(),
-                    track_number,
-                    planned_file_name: planned_name,
-                }
-            })
-            .collect()
-    }
-
-    pub fn check(entries: &[DirEntry]) -> Result<String, String> {
-        let mtime_order = Self::sort_by_mtime_indexes(entries);
-        let name_order = Self::sort_by_name_indexes(entries);
-        match mtime_order == name_order {
-            false => Err("Not already sorted.".to_owned()),
-            true => Ok("Sorted already.".to_owned()),
-        }
     }
 }
 
@@ -263,43 +184,6 @@ mod tests {
             number, tag_track,
             "T-number differs from ID3 track in {name:?}"
         );
-    }
-
-    #[test]
-    fn existing_numbers_are_used_if_they_are_complete() {
-        // (numbers in the tags of a, b and c, expected plan). They were saved in the order c, a, b.
-        let by_mtime = [("c", 1), ("a", 2), ("b", 3)];
-        for (tags, expected) in [
-            (
-                [Some(2), Some(10), Some(1)],
-                [("c", 1), ("a", 2), ("b", 10)],
-            ),
-            ([Some(2), None, Some(1)], by_mtime),
-            ([Some(1), Some(2), Some(1)], by_mtime),
-            ([Some(0), Some(2), Some(1)], by_mtime),
-        ] {
-            let name = format!("varnisher-sort-by-tags-{}", std::process::id());
-            let dir = std::env::temp_dir().join(name);
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).unwrap();
-            for (idx, (name, seconds)) in [("a", 20), ("b", 30), ("c", 10)].iter().enumerate() {
-                let path = dir.join(format!("{name}.mp3"));
-                fs::write(&path, b"").unwrap();
-                if let Some(number) = tags[idx] {
-                    set_track_number_to(&path, number).unwrap();
-                }
-                let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
-                let saved = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(*seconds);
-                file.set_modified(saved).unwrap();
-            }
-            let plan: Vec<(String, u32)> = TrackSorter::plan(&get_only_audio_files(&dir))
-                .into_iter()
-                .map(|t| (t.planned_file_name, t.track_number))
-                .collect();
-            let expected = expected.map(|(name, n)| (format!("T{n:03}-{name}.mp3"), n));
-            assert_eq!(plan, expected, "{tags:?}");
-            fs::remove_dir_all(&dir).unwrap();
-        }
     }
 
     #[test]

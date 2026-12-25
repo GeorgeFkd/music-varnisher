@@ -24,9 +24,8 @@ The app finds new files by itself. A choice of languages appears in Settings onc
 
 - `backend.reason.*` are parts of other sentences, as in "The cover for “X” can't be used:
   **the image is bigger than 10 MB**". They start in lower case and have no full stop.
-- `library.scannedFiles` and `library.scannedFolders` go into `library.scanned`, and
-  `repair.repairedFolders` and `repair.repairedFiles` into `repair.repairedInPlace` and
-  `repair.repairedCopy`.
+- `library.folderCount` and `library.fileCount` go into `library.copied` and
+  `library.repairedInPlace`.
 - `lookup.*.progress` counts folders, as in "3 of 12: Name of the folder".
 - "Noise words" are words like "official video" that are removed from the names of songs.
 - Names of tags (`COMM`, `TXXX`), ReplayGain, MusicBrainz and LRCLIB stay as they are.

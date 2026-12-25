@@ -40,6 +40,8 @@
   border: 1px solid #e4e4e7;
   border-radius: 8px;
   background-color: #fafafa;
+  min-width: 0;
+  margin: 0;
 }
 
 .subGroup {
@@ -75,65 +77,4 @@
   color: #27272a;
   cursor: pointer;
   user-select: none;
-}
-
-.otherSettingsBlock {
-  display: flex;
-  flex-direction: column;
-  gap: 0.65rem;
-  padding-top: 0.65rem;
-  border-top: 1px solid #e4e4e7;
-}
-
-.otherSettingsHeading {
-  margin: 0;
-  font-size: 1rem;
-  font-weight: 600;
-  color: #18181b;
-  display: inline-block;
-  width: fit-content;
-  border-bottom: 1.5px solid #27272a;
-  padding-bottom: 0.15rem;
-}
-
-.fieldRow {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.3rem;
-}
-
-.label {
-  font-size: 0.9rem;
-  font-weight: 600;
-  color: #27272a;
-}
-
-.input {
-  padding: 0.5rem 0.65rem;
-  font-size: 0.92rem;
-  border: 1px solid #cbd5e1;
-  border-radius: 6px;
-  background-color: #ffffff;
-  color: #18181b;
-}
-
-.input:focus {
-  outline: 2px solid #2563eb;
-  outline-offset: 1px;
-}
-
-.selectFolderBtn {
-  padding: 0.55rem 1rem;
-  font-size: 0.95rem;
-  font-weight: 600;
-  border: 1.5px solid #27272a;
-  border-radius: 6px;
-  background-color: #ffffff;
-  color: #18181b;
-  cursor: pointer;
-}
-
-.selectFolderBtn:hover {
-  background-color: #f4f4f5;
 }

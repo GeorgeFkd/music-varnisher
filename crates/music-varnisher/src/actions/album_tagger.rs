@@ -214,57 +214,6 @@ impl DirAction for ArtistTagger {
     }
 }
 
-pub struct AlbumPlanResult {
-    pub album: Option<String>,
-    pub warning: Option<Message>,
-    /// The different names found in the tags, if that is why none was chosen.
-    pub conflicting_names: Vec<String>,
-}
-
-pub struct ArtistPlanResult {
-    pub artist: Option<String>,
-    pub warning: Option<Message>,
-    /// The different names found in the tags, if that is why none was chosen.
-    pub conflicting_names: Vec<String>,
-}
-
-impl AlbumTagger {
-    /// Resolves album metadata for planning without mutating files on disk.
-    /// Files without an album tag are only looked up online if a catalog is given.
-    pub fn plan(entries: &[DirEntry], catalog: Option<&dyn MusicCatalog>) -> AlbumPlanResult {
-        match resolve_album(entries, catalog) {
-            Ok(album) => AlbumPlanResult {
-                album: Some(album),
-                warning: None,
-                conflicting_names: Vec::new(),
-            },
-            Err(problem) => AlbumPlanResult {
-                album: None,
-                warning: Some(problem.message),
-                conflicting_names: problem.conflicting_names,
-            },
-        }
-    }
-}
-
-impl ArtistTagger {
-    /// Resolves artist metadata for planning without mutating files on disk.
-    pub fn plan(entries: &[DirEntry]) -> ArtistPlanResult {
-        match resolve_artist(entries) {
-            Ok(artist) => ArtistPlanResult {
-                artist: Some(artist),
-                warning: None,
-                conflicting_names: Vec::new(),
-            },
-            Err(problem) => ArtistPlanResult {
-                artist: None,
-                warning: Some(problem.message),
-                conflicting_names: problem.conflicting_names,
-            },
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -486,21 +435,6 @@ mod tests {
     }
 
     #[test]
-    fn plan_only_looks_up_the_album_when_given_a_catalog() {
-        let tmp = copy_test_files_with_albums("album_tagger_plan_test", &[]);
-        let entries = get_only_audio_files(&tmp);
-
-        let offline = AlbumTagger::plan(&entries, None);
-        assert_eq!(offline.album, None);
-        assert!(offline.warning.is_some());
-
-        let catalog = FakeCatalog(vec![polygondwanaland()]);
-        let online = AlbumTagger::plan(&entries, Some(&catalog));
-        assert_eq!(online.album.as_deref(), Some("Polygondwanaland"));
-        fs::remove_dir_all(&tmp).unwrap();
-    }
-
-    #[test]
     fn conflict_warning_lists_only_the_names() {
         let tmp = copy_test_files_with_artists(
             "artist_tagger_conflict_message_test",
@@ -511,15 +445,15 @@ mod tests {
                 Some(" "),
             ],
         );
-        let plan = ArtistTagger::plan(&get_only_audio_files(&tmp));
+        let problem = resolve_artist(&get_only_audio_files(&tmp)).unwrap_err();
         assert_eq!(
-            plan.warning,
-            Some(msg!(
+            problem.message,
+            msg!(
                 "backend.warning.artistConflict",
                 names = "Artist A, Artist B"
-            ))
+            )
         );
-        assert_eq!(plan.conflicting_names, ["Artist A", "Artist B"]);
+        assert_eq!(problem.conflicting_names, ["Artist A", "Artist B"]);
         fs::remove_dir_all(&tmp).unwrap();
     }
 

@@ -1,26 +1,5 @@
 import type { Message, Text } from "../i18n/message.ts";
 
-export interface ScannedFolder {
-  id: string;
-  name: string;
-  mp3Count: number;
-}
-
-export interface FolderScanSummary {
-  sourceFolder: string;
-  totalMp3s: number;
-  subfolderCount: number;
-}
-
-export interface FolderScanResult {
-  folders: ScannedFolder[];
-}
-
-export interface FolderScan {
-  summary: FolderScanSummary;
-  result: FolderScanResult;
-}
-
 export interface PluginConfig {
   name: string;
   enabled: boolean;
@@ -45,11 +24,8 @@ export interface TagRule {
 
 export interface AppConfig {
   sourceFolder: string;
-  repairLibraryFolder: string;
-  repairDestinationFolder: string;
-  repairUniformNames: boolean;
-  repairArtistAlbumFolders: boolean;
-  repairInPlace: boolean;
+  /** Change the library itself instead of copying to the destination */
+  inPlace: boolean;
   albumCacheFile: string;
   officialVideosFile: string;
   /** As in the names of the files in `locales`, empty for the one of the system */
@@ -62,10 +38,6 @@ export interface SettingsFile {
   librarySettings?: {
     /** Whether each action is enabled, by the name of its plugin */
     actions?: Record<string, boolean>;
-  };
-  repairSettings?: {
-    uniformNames?: boolean;
-    artistAlbumFolders?: boolean;
   };
   settings?: {
     noiseWords?: string[];
@@ -92,13 +64,11 @@ export interface ExecuteProgress {
 /** What a library is checked and repaired with */
 export interface CheckSettings {
   libraryFolder: string;
+  /** The library itself is changed, instead of copying to a destination */
+  inPlace: boolean;
+  /** Names of the enabled plugins */
+  actions: string[];
   noiseWords: string[];
-  /** Use the "T001-" form for all file names */
-  uniformNames: boolean;
-  /** Move albums to "Artist/Album" folders */
-  artistAlbumFolders: boolean;
-  /** Also the volume tags of each song */
-  trackVolume: boolean;
   tagRules: TagRule[];
 }
 
@@ -115,7 +85,7 @@ export type FixKind =
   | "tags"
   | "genres"
   | "folder";
-export type NumberSource = "tags" | "fileNames" | "alphabetical";
+export type NumberSource = "tags" | "fileNames" | "modified";
 
 export type CoverSource =
   | { kind: "track"; file: string }
@@ -202,6 +172,14 @@ export interface MeasuredGain {
   tracks: (ReplayGain | null)[];
 }
 
+/** What the user typed in for a song */
+export interface TrackEdit {
+  title: string | null;
+  number: number | null;
+  /** Not copied, or not changed in place */
+  leftOut: boolean;
+}
+
 export interface RepairDecisions {
   kind: FolderKind | null;
   artist: string | null;
@@ -215,6 +193,10 @@ export interface RepairDecisions {
   onlineGenres: string[] | null;
   measuredGain: MeasuredGain | null;
   skipped: FixKind[];
+  /** By file name */
+  tracks: Record<string, TrackEdit>;
+  /** Where this folder is copied to, instead of the destination of all */
+  destination: string | null;
 }
 
 export interface Fix {
@@ -231,9 +213,22 @@ export interface Fix {
   changes: { before: Text; after: Text }[];
 }
 
+/** A song as it will be */
+export interface Song {
+  file: string;
+  targetName: string;
+  title: string | null;
+  number: number | null;
+  lyrics: LyricsState;
+  leftOut: boolean;
+}
+
 export interface FolderReport {
   kind: FolderKind;
   trackCount: number;
+  /** The names of an album as they will be, if they are known */
+  artist: string | null;
+  album: string | null;
   isAlbumMissing: boolean;
   coverQuery: { artist: string; album: string } | null;
   /** What to search for when the user asks for a cover, only for albums with known names */
@@ -243,6 +238,8 @@ export interface FolderReport {
   volumeProblem: Message | null;
   unreadable: string[];
   fixes: Fix[];
+  /** By file name, without the unreadable ones */
+  songs: Song[];
 }
 
 export interface AlbumLookup {
@@ -253,233 +250,19 @@ export interface AlbumLookup {
 }
 
 export interface LibraryCheck {
-  copyName: string;
-  totalBytes: number;
   folders: { name: string; report: FolderReport }[];
 }
 
 export interface RepairResult {
+  /** The library or the destination */
   path: string;
-  repairedFolders: number;
+  /** Copied, or changed in place */
+  folders: number;
+  files: number;
   unrepairedFolders: string[];
-  copiedFiles: number;
   officialVideos: number;
+  /** Links, which are not copied */
   skippedFiles: string[];
-}
-
-export interface InPlaceResult {
-  path: string;
-  repairedFolders: number;
-  unrepairedFolders: string[];
-  changedFiles: number;
-  officialVideos: number;
+  /** Set if it stopped before everything was done */
   error: Message | null;
 }
-
-export interface FolderOverride {
-  destinationFolder: string | null;
-  plugins: PluginConfig[];
-  album: string | null;
-  artist: string | null;
-  pinnedAlbum: boolean;
-  pinnedArtist: boolean;
-  cover: CoverChoice | null;
-}
-
-export interface PlannedTrack {
-  id: string;
-  sourceFile: string;
-  trackNumber: number;
-  title: string;
-  titleEdited: boolean;
-  targetRelativePath: string;
-  targetName: string;
-  included: boolean;
-  needsReview: boolean;
-  reviewPrompt: Message | null;
-  lyricsState: LyricsState;
-  lyrics: LyricsRef | null;
-}
-
-export interface TagConflict {
-  field: "album" | "artist";
-  names: string[];
-}
-
-export interface PlannedSubfolder {
-  id: string;
-  name: string;
-  album: string;
-  artist: string;
-  effectiveDestination: string;
-  needsReview: boolean;
-  prompt: Message | null;
-  tracks: PlannedTrack[];
-  warnings: Message[];
-  conflicts: TagConflict[];
-  needsLookup: boolean;
-  cover: CoverReport | null;
-  /** The songs don't all have the same album volume tags */
-  needsVolume: boolean;
-  measuredGain: MeasuredGain | null;
-  /** Tags that the rules remove, and how many songs have each */
-  unwantedTags: { tag: string; songs: number }[];
-  /** Found online. Written to all songs, replacing their genres. */
-  genres: string[];
-}
-
-export interface Plan {
-  sourceFolder: string;
-  globalPrompt: Message | null;
-  highlightDestination: boolean;
-  subfolders: Record<string, PlannedSubfolder>;
-}
-
-export type PlanState = Plan | null;
-
-export interface CalculatePlanRequest {
-  sourceFolder: string;
-  global: GlobalSettings;
-  overrides: Record<string, FolderOverride>;
-  existingPlan: Plan | null;
-}
-
-export interface ExecutePlanRequest {
-  sourceFolder: string;
-  global: GlobalSettings;
-  overrides: Record<string, FolderOverride>;
-  plan: Plan;
-  officialVideosFile: string;
-}
-
-// export interface ActionsEnabled {
-//   albumTagging: boolean;
-//   trackSorting: boolean;
-//   volumeNormalisation: boolean;
-//   coverArtHandling: boolean;
-// }
-//
-// export interface SubfolderResult {
-//   albumName: string;
-//   artist: string;
-//   sortedTrackNames: string[];
-//   lyricsLink: string;
-// }
-//
-// export interface SubfolderConfig {
-//   id: string;
-//   name: string;
-//   mp3Count: number;
-//   //these might need to be nullable
-//   overrideEnabled: boolean;
-//   customDestFolder: string;
-//   customPattern: string;
-//   calculatedResult: SubfolderResult | {}
-// }
-//
-// export interface FolderScanSummary {
-//   sourceFolder: string;
-//   totalMp3s: number;
-//   subfolderCount: number;
-// }
-//
-// export interface FolderScanResult {
-//   folders: SubfolderConfig[]
-// }
-//
-// export interface FolderScan {
-//   summary: FolderScanSummary,
-//   result: FolderScanResult
-// }
-//
-// export interface PluginConfig {
-//   name: string;
-//   enabled: boolean;
-//   options: string[];
-// }
-//
-// export interface GlobalSettings {
-//   destinationFolder: string;
-//   plugins: PluginConfig[];
-// }
-//
-// export interface FolderOverride {
-//   destinationFolder: string | null;
-//   plugins: PluginConfig[];
-//   album: string | null;
-//   artist: string | null;
-//   pinnedAlbum: boolean;
-//   pinnedArtist: boolean;
-// }
-//
-// export interface PlannedTrack {
-//   id: string;
-//   sourceFile: string;
-//   trackNumber: number;
-//   title: string;
-//   targetRelativePath: string;
-//   included: boolean;
-//   needsReview: boolean;
-//   reviewPrompt: string | null;
-// }
-//
-// export interface PlannedSubfolder {
-//   id: string;
-//   name: string;
-//   album: string;
-//   artist: string;
-//   effectiveDestination: string;
-//   needsReview: boolean;
-//   prompt: string | null;
-//   tracks: PlannedTrack[];
-//   warnings: string[];
-// }
-//
-// export interface Plan {
-//   sourceFolder: string;
-//   globalPrompt: string | null;
-//   highlightDestination: boolean;
-//   subfolders: Record<string, PlannedSubfolder>;
-// }
-//
-// export type PlanState = Plan | null;
-//
-// export interface CalculatePlanRequest {
-//   sourceFolder: string;
-//   global: GlobalSettings;
-//   overrides: Record<string, FolderOverride>;
-//   existingPlan: Plan | null;
-// }
-//
-// export interface ExecutePlanRequest {
-//   sourceFolder: string;
-//   global: GlobalSettings;
-//   overrides: Record<string, FolderOverride>;
-//   plan: Plan;
-// }
-
-
-// export interface PlannedTrack {
-//   id: string;
-//   sourcePath: string;
-//   trackNumber: number;
-//   title: string;
-//   artist: string;
-//   album: string;
-//   targetPath: string;
-//   included: boolean;
-// }
-//
-// export interface PlannedGroup {
-//   id: string;
-//   subfolderName: string;
-//   album: string;
-//   artist: string;
-//   destinationFolder: string;
-//   tracks: PlannedTrack[];
-// }
-//
-// export interface ExecutionPlan {
-//   sourceFolder: string;
-//   groups: PlannedGroup[];
-// }

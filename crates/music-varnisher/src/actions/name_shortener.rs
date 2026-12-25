@@ -1,4 +1,4 @@
-use std::{fs::DirEntry, path::Path};
+use std::path::Path;
 
 use crate::paths::sanitize_component;
 
@@ -24,54 +24,8 @@ const DEFAULT_NOISE_WORDS: &[&str] = &[
 /// are more of them or a separator in front.
 const AMBIGUOUS_WORDS: &[&str] = &["official", "video", "audio", "lyric", "explicit", "clean"];
 
-pub struct NameShortener;
-
 pub fn default_noise_words() -> Vec<String> {
     DEFAULT_NOISE_WORDS.iter().map(|w| w.to_string()).collect()
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlannedFileName {
-    pub source_file_name: String,
-    pub dest_file_name: String,
-}
-
-impl NameShortener {
-    pub fn plan(
-        entries: &[DirEntry],
-        artist: Option<&str>,
-        noise: &[String],
-    ) -> Vec<PlannedFileName> {
-        entries
-            .iter()
-            .map(|entry| {
-                let source = entry.file_name().to_string_lossy().into_owned();
-                PlannedFileName {
-                    dest_file_name: clean_file_name(&source, artist, noise),
-                    source_file_name: source,
-                }
-            })
-            .collect()
-    }
-
-    pub fn check(
-        entries: &[DirEntry],
-        artist: Option<&str>,
-        noise: &[String],
-    ) -> Result<String, String> {
-        let changes = Self::plan(entries, artist, noise)
-            .into_iter()
-            .filter(|p| p.source_file_name != p.dest_file_name)
-            .count();
-        match changes {
-            0 => Ok("Names already short.".to_owned()),
-            n => Err(format!("{n} name(s) can be shortened.")),
-        }
-    }
-
-    pub fn shorten(file_name: &str, artist: Option<&str>, noise: &[String]) -> String {
-        clean_file_name(file_name, artist, noise)
-    }
 }
 
 /// A track number at the start of a file name, like "T001-", "01. " or "1 - ".

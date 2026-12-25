@@ -1,5 +1,6 @@
 import { Trans, useTranslation } from "react-i18next";
 import type { MusicVarnisher } from "../hooks/useMusicVarnisher";
+import type { SettingsFile } from "../types/musicVarnisher";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { GenreVotesSetting } from "../components/GenreVotesSetting";
 import { LanguageSetting } from "../components/LanguageSetting";
@@ -9,9 +10,10 @@ import { WordListSetting } from "../components/WordListSetting";
 
 export interface SettingsPageProps {
   mv: MusicVarnisher;
+  onImport: (file: SettingsFile) => void;
 }
 
-export function SettingsPage({ mv }: SettingsPageProps) {
+export function SettingsPage({ mv, onImport }: SettingsPageProps) {
   const { t } = useTranslation();
   return (
     <>
@@ -42,7 +44,7 @@ export function SettingsPage({ mv }: SettingsPageProps) {
 
       <TransferSetting
         settings={mv.settingsToExport}
-        onImport={mv.importSettings}
+        onImport={onImport}
       />
     </>
   );

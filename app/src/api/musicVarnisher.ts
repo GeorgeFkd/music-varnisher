@@ -7,28 +7,17 @@ import type {
   CoverLookup,
   CoverOption,
   CoverRef,
-  InPlaceResult,
   AlbumLookup,
   AppConfig,
-  CalculatePlanRequest,
-  ExecutePlanRequest,
-  FolderOverride,
   FolderReport,
-  FolderScan,
-  GlobalSettings,
   LibraryCheck,
   LoadedConfig,
-  Plan,
-  PlannedTrack,
   RepairDecisions,
   RepairResult,
   SettingsFile,
   TagRule,
   GenreLookup,
 } from "../types/musicVarnisher.ts";
-import type { Message } from "../i18n/message.ts";
-
-export type { FolderScan };
 
 // Everything here fails with a `Message`
 
@@ -52,60 +41,12 @@ export function readSettingsFile(path: string): Promise<SettingsFile> {
   return invoke<SettingsFile>("read_settings_file", { path });
 }
 
-export function scanMusicFolder(folderPath: string): Promise<FolderScan> {
-  return invoke<FolderScan>("scan_music_folder", { folderPath });
-}
-
-export async function calculatePlan(
-  sourceFolder: string,
-  global: GlobalSettings,
-  overrides: Record<string, FolderOverride>,
-  existingPlan: Plan | null
-): Promise<Plan> {
-  const req: CalculatePlanRequest = {
-    sourceFolder,
-    global,
-    overrides,
-    existingPlan,
-  };
-  return invoke<Plan>("calculate_plan", { req });
-}
-
-export function removeArtistFromTracks(
-  artist: string,
-  tracks: PlannedTrack[],
-  global: GlobalSettings
-): Promise<PlannedTrack[]> {
-  return invoke<PlannedTrack[]>("remove_artist_from_tracks", {
-    artist,
-    tracks,
-    global,
-  });
-}
-
-export async function executePlan(
-  sourceFolder: string,
-  global: GlobalSettings,
-  overrides: Record<string, FolderOverride>,
-  plan: Plan,
-  officialVideosFile: string
-): Promise<Message> {
-  const req: ExecutePlanRequest = {
-    sourceFolder,
-    global,
-    overrides,
-    plan,
-    officialVideosFile,
-  };
-  return invoke<Message>("execute_plan", { req });
-}
-
 export function checkLibrary(
   settings: CheckSettings,
   decisions: Record<string, RepairDecisions>
 ): Promise<LibraryCheck> {
   return invoke<LibraryCheck>("check_library", {
-    req: { ...settings, decisions },
+    req: { settings, decisions },
   });
 }
 
@@ -115,23 +56,7 @@ export function checkLibraryFolder(
   decisions: RepairDecisions
 ): Promise<FolderReport> {
   return invoke<FolderReport>("check_library_folder", {
-    req: { ...settings, folder, decisions },
-  });
-}
-
-export function createRepairedCopy(
-  settings: CheckSettings,
-  destinationFolder: string,
-  decisions: Record<string, RepairDecisions>,
-  officialVideosFile: string
-): Promise<RepairResult> {
-  return invoke<RepairResult>("create_repaired_copy", {
-    req: {
-      ...settings,
-      destinationFolder,
-      decisions,
-      officialVideosFile,
-    },
+    req: { settings, folder, decisions },
   });
 }
 
@@ -145,19 +70,26 @@ export function lookUpAlbum(
   });
 }
 
+/** Copies the folders of the decisions, with the enabled fixes. The library stays as it is. */
+export function copyToDestination(
+  settings: CheckSettings,
+  destinationFolder: string,
+  decisions: Record<string, RepairDecisions>,
+  officialVideosFile: string
+): Promise<RepairResult> {
+  return invoke<RepairResult>("copy_to_destination", {
+    req: { settings, destinationFolder, decisions, officialVideosFile },
+  });
+}
+
 /** Changes the library itself. */
 export function repairInPlace(
   settings: CheckSettings,
   decisions: Record<string, RepairDecisions>,
   officialVideosFile: string
-): Promise<InPlaceResult> {
-  return invoke<InPlaceResult>("repair_in_place", {
-    req: {
-      ...settings,
-      destinationFolder: "",
-      decisions,
-      officialVideosFile,
-    },
+): Promise<RepairResult> {
+  return invoke<RepairResult>("repair_in_place", {
+    req: { settings, destinationFolder: "", decisions, officialVideosFile },
   });
 }
 

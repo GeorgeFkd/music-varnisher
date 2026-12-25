@@ -2,17 +2,18 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useMusicVarnisher } from "./hooks/useMusicVarnisher";
 import { LibraryPage } from "./pages/LibraryPage";
-import { RepairPage } from "./pages/RepairPage";
+import { useLibrary } from "./hooks/useLibrary";
 import { SettingsPage } from "./pages/SettingsPage";
 import styles from "./App.module.css";
 
-type Page = "library" | "repair" | "settings";
+type Page = "library" | "settings";
 
-const PAGES: Page[] = ["library", "repair", "settings"];
+const PAGES: Page[] = ["library", "settings"];
 
 export function App() {
   const [page, setPage] = useState<Page>("library");
   const mv = useMusicVarnisher();
+  const library = useLibrary(mv);
   const { t } = useTranslation();
 
   return (
@@ -37,15 +38,12 @@ export function App() {
 
         {/* Only hidden, so that opened folders stay open when coming back */}
         <div className={styles.pageContent} hidden={page !== "library"}>
-          <LibraryPage mv={mv} />
-        </div>
-        <div className={styles.pageContent} hidden={page !== "repair"}>
-          <RepairPage mv={mv} />
+          <LibraryPage mv={mv} library={library} />
         </div>
 
         {page === "settings" && (
           <div className={styles.pageContent}>
-            <SettingsPage mv={mv} />
+            <SettingsPage mv={mv} onImport={library.importSettings} />
           </div>
         )}
       </main>

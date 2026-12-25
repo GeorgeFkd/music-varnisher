@@ -1,14 +1,16 @@
-//! Repairs a library, either in a copy of it or in place.
+//! Checks the folders of a library, and writes the result: either copies of the folders to a
+//! destination, or changes in the library itself.
 //!
-//! For a copy the library is only read. In place, every file is replaced in one step and
-//! nothing is ever overwritten by a rename, so stopping at any point can't damage a track.
+//! For copies the library is only read. In place, every file is replaced in one step. Nothing is
+//! ever overwritten by a rename, so stopping at any point can't damage a track.
 
 use crate::types::{
-    CheckFolderRequest, CheckLibraryRequest, CheckedFolder, ExecuteProgress, InPlaceResult,
-    LibraryCheck, RepairRequest, RepairResult,
+    CheckFolderRequest, CheckLibraryRequest, CheckedFolder, ExecuteProgress, LibraryCheck,
+    RepairRequest, RepairResult,
 };
 use music_varnisher::actions::library_repair::{Fix, FolderReport, TrackRepair, check_folder};
 use music_varnisher::backend::cover::load_cover;
+use music_varnisher::backend::genre_lookup::MAX_GENRES;
 use music_varnisher::backend::id3_wrapper::{TagChanges, write_tag_changes};
 use music_varnisher::backend::lyrics::load_lyrics;
 use music_varnisher::backend::video_list::{OfficialVideo, update_video_list};
@@ -46,8 +48,8 @@ pub async fn check_library_folder(req: CheckFolderRequest) -> Result<FolderRepor
         if !is_folder_path(&req.folder) {
             return Err(msg!("backend.error.invalidFolder", path = req.folder));
         }
-        let dir = expand_tilde(req.library_folder.trim()).join(&req.folder);
-        check_folder(&dir, &req.decisions, &req.check_options()?)
+        let dir = req.settings.library().join(&req.folder);
+        check_folder(&dir, &req.decisions, &req.settings.check_options()?)
             .map(|repair| repair.report)
             .map_err(|e| msg!("backend.error.cannotRead", path = &dir, reason = raw(e)))
     })
@@ -56,12 +58,12 @@ pub async fn check_library_folder(req: CheckFolderRequest) -> Result<FolderRepor
 }
 
 #[tauri::command]
-pub async fn create_repaired_copy(
+pub async fn copy_to_destination(
     app: tauri::AppHandle,
     req: RepairRequest,
 ) -> Result<RepairResult, Message> {
     tauri::async_runtime::spawn_blocking(move || {
-        create_repaired_copy_impl(req, |progress| {
+        copy_to_destination_impl(req, |progress| {
             let _ = app.emit(PROGRESS_EVENT, progress);
         })
     })
@@ -73,7 +75,7 @@ pub async fn create_repaired_copy(
 pub async fn repair_in_place(
     app: tauri::AppHandle,
     req: RepairRequest,
-) -> Result<InPlaceResult, Message> {
+) -> Result<RepairResult, Message> {
     tauri::async_runtime::spawn_blocking(move || {
         repair_in_place_impl(req, |progress| {
             let _ = app.emit(PROGRESS_EVENT, progress);
@@ -85,8 +87,9 @@ pub async fn repair_in_place(
 
 struct CopyJob {
     source: PathBuf,
-    /// Relative to the library or its copy
     target: PathBuf,
+    /// The checked folder that it belongs to, relative to the library
+    folder: Option<PathBuf>,
     tags: TagChanges,
 }
 
@@ -105,7 +108,6 @@ struct Contents {
     files: Vec<PathBuf>,
     /// Symlinks and special files. Copying a link could pull in anything, or break it.
     skipped: Vec<PathBuf>,
-    bytes: u64,
 }
 
 fn list_contents(root: &Path, relative: &Path, found: &mut Contents) -> Result<(), Message> {
@@ -123,7 +125,6 @@ fn list_contents(root: &Path, relative: &Path, found: &mut Contents) -> Result<(
             found.dirs.push(path.clone());
             list_contents(root, &path, found)?;
         } else if kind.is_file() {
-            found.bytes += entry.metadata().map_err(describe)?.len();
             found.files.push(path);
         } else {
             found.skipped.push(path);
@@ -142,13 +143,6 @@ fn open_library(folder: &str) -> Result<(PathBuf, Contents), Message> {
     Ok((library, contents))
 }
 
-fn copy_name(library: &Path) -> Result<String, Message> {
-    let name = library
-        .file_name()
-        .ok_or_else(|| msg!("backend.error.invalidLibrary", path = library))?;
-    Ok(format!("{} (repaired)", name.to_string_lossy()))
-}
-
 /// Folders with songs are checked directly in the library and in "Artist/Album".
 fn can_be_album(dir: &Path) -> bool {
     (1..=2).contains(&dir.components().count())
@@ -160,15 +154,20 @@ fn folder_name(dir: &Path) -> Option<String> {
     Some(parts?.join("/"))
 }
 
-/// Where the folders of a library go, with all paths relative to it.
+/// Where the folders of a library go.
 struct Moves {
+    /// All folders with songs, also the ones that are not touched
     song_folders: BTreeSet<PathBuf>,
-    /// Only the folders that don't stay
+    /// Relative to the root of each folder. Only the folders that don't keep their place.
     targets: HashMap<PathBuf, PathBuf>,
+    /// The library if it is changed in place, otherwise a destination
+    root: PathBuf,
+    /// Folders with a destination of their own
+    roots: HashMap<PathBuf, PathBuf>,
 }
 
 impl Moves {
-    fn new(library: &Path, contents: &Contents) -> Self {
+    fn new(library: &Path, contents: &Contents, root: PathBuf) -> Self {
         let song_folders = contents
             .files
             .iter()
@@ -180,29 +179,42 @@ impl Moves {
         Self {
             song_folders,
             targets: HashMap::new(),
+            root,
+            roots: HashMap::new(),
         }
+    }
+
+    /// The innermost folder with songs that contains the path, or is the path.
+    fn folder_of<'a>(&self, path: &'a Path) -> Option<&'a Path> {
+        path.ancestors().find(|a| self.song_folders.contains(*a))
+    }
+
+    fn root_of(&self, folder: &Path) -> &Path {
+        self.roots.get(folder).unwrap_or(&self.root)
     }
 
     /// Everything in a folder with songs moves along with it, except for other such folders.
     fn target_of(&self, path: &Path) -> PathBuf {
-        let folder = path.ancestors().find(|a| self.song_folders.contains(*a));
-        match folder.and_then(|f| Some((f, self.targets.get(f)?))) {
-            Some((folder, target)) => match path.strip_prefix(folder) {
-                Ok(rest) if !rest.as_os_str().is_empty() => target.join(rest),
-                _ => target.clone(),
-            },
-            None => path.to_owned(),
+        let Some(folder) = self.folder_of(path) else {
+            return self.root.join(path);
+        };
+        let target = self.targets.get(folder).map_or(folder, PathBuf::as_path);
+        let moved = self.root_of(folder).join(target);
+        match path.strip_prefix(folder) {
+            Ok(rest) if !rest.as_os_str().is_empty() => moved.join(rest),
+            _ => moved,
         }
     }
 
     /// Two albums in one folder would mix their songs. Some systems ignore the case.
-    fn check(&self) -> Result<(), Message> {
+    fn check<'a>(&self, folders: impl Iterator<Item = &'a PathBuf>) -> Result<(), Message> {
         let mut taken: HashMap<String, &Path> = HashMap::new();
-        for folder in &self.song_folders {
+        let is_moved = |f: &Path| self.targets.contains_key(f) || self.roots.contains_key(f);
+        for folder in folders {
             let target = self.target_of(folder);
             let key = target.to_string_lossy().to_lowercase();
             if let Some(other) = taken.insert(key, folder)
-                && (self.targets.contains_key(folder) || self.targets.contains_key(other))
+                && (is_moved(folder) || is_moved(other))
             {
                 return Err(msg!(
                     "backend.error.sameFolder",
@@ -220,7 +232,8 @@ pub fn check_library_impl(
     req: CheckLibraryRequest,
     mut on_progress: impl FnMut(ExecuteProgress),
 ) -> Result<LibraryCheck, Message> {
-    let (library, contents) = open_library(&req.library_folder)?;
+    let (library, contents) = open_library(&req.settings.library_folder)?;
+    let options = req.settings.check_options()?;
 
     let names: Vec<String> = contents
         .dirs
@@ -238,7 +251,7 @@ pub fn check_library_impl(
         });
         let dir = library.join(&name);
         let decisions = req.decisions.get(&name).cloned().unwrap_or_default();
-        let repair = check_folder(&dir, &decisions, &req.check_options()?)
+        let repair = check_folder(&dir, &decisions, &options)
             .map_err(|e| msg!("backend.error.cannotRead", path = &dir, reason = raw(e)))?;
         if repair.report.track_count > 0 {
             folders.push(CheckedFolder {
@@ -253,22 +266,31 @@ pub fn check_library_impl(
         message: msg!("backend.progress.checked"),
     });
 
-    Ok(LibraryCheck {
-        copy_name: copy_name(&library)?,
-        total_bytes: contents.bytes,
-        folders,
-    })
+    Ok(LibraryCheck { folders })
 }
 
 struct RepairPlan {
-    /// Every file of the library, including the ones without changes
+    /// In place every file of the library, including the ones without changes. Otherwise the
+    /// ones to copy.
     jobs: Vec<CopyJob>,
-    /// Every folder that there is in the end, the outer ones first
+    /// Every folder that is needed for them, the outer ones first
     dirs: BTreeSet<PathBuf>,
-    /// Tracks that were official videos, with paths relative to the library or its copy
+    /// Tracks that were official videos
     videos: Vec<OfficialVideo>,
     repaired_folders: usize,
     unrepaired_folders: Vec<String>,
+}
+
+/// The genres come from the UI, so they are checked before they are written.
+fn check_genres(genres: &[String]) -> Result<(), Message> {
+    let is_bad = |g: &String| g.trim().is_empty() || g.len() > 100 || g.contains('\0');
+    if genres.len() > MAX_GENRES || genres.iter().any(is_bad) {
+        return Err(msg!(
+            "backend.error.invalidGenres",
+            genres = genres.join(", ")
+        ));
+    }
+    Ok(())
 }
 
 /// Works out and validates what happens to every file. Nothing is written.
@@ -277,22 +299,35 @@ fn plan_repair(
     contents: &Contents,
     req: &RepairRequest,
 ) -> Result<RepairPlan, Message> {
+    let in_place = req.settings.in_place;
+    let options = req.settings.check_options()?;
+    let root = match in_place {
+        true => library.to_owned(),
+        false => expand_tilde(req.destination_folder.trim()),
+    };
     let mut repairs: HashMap<PathBuf, TrackRepair> = HashMap::new();
-    let mut moves = Moves::new(library, contents);
+    let mut moves = Moves::new(library, contents, root);
+    let mut left_out: HashSet<PathBuf> = HashSet::new();
     let mut repaired_folders = 0;
     let mut unrepaired_folders = Vec::new();
     for (folder, decisions) in &req.decisions {
         if !is_folder_path(folder) {
             return Err(msg!("backend.error.invalidFolder", path = folder));
         }
+        check_genres(decisions.online_genres.as_deref().unwrap_or_default())?;
         // Not a link, which could lead to files outside of the library
         if !contents.dirs.iter().any(|d| d == Path::new(folder)) {
             return Err(msg!("backend.error.folderGone", folder = folder));
         }
-        let repair = check_folder(&library.join(folder), decisions, &req.check_options()?)
+        let repair = check_folder(&library.join(folder), decisions, &options)
             .map_err(|e| msg!("backend.error.cannotRead", path = folder, reason = raw(e)))?;
+        if repair.report.volume_problem.is_some() {
+            return Err(msg!("backend.error.songsChanged", folder = folder));
+        }
         let fixes = &repair.report.fixes;
-        if fixes.iter().any(|f| f.enabled) {
+        let mut edits = decisions.tracks.values().filter(|t| !t.left_out);
+        let is_edited = edits.any(|t| t.title.is_some() || t.number.is_some());
+        if is_edited || fixes.iter().any(|f| f.enabled) {
             repaired_folders += 1;
         }
         let covers = fixes.iter().filter_map(|f| f.cover.as_ref());
@@ -320,6 +355,18 @@ fn plan_repair(
                 .targets
                 .insert(PathBuf::from(folder), PathBuf::from(target));
         }
+        if !in_place {
+            let own = decisions.destination.as_deref().map(str::trim);
+            let own = own.filter(|d| !d.is_empty()).map(expand_tilde);
+            if own.is_none() && req.destination_folder.trim().is_empty() {
+                return Err(msg!("backend.error.noDestination", folder = folder));
+            }
+            moves
+                .roots
+                .extend(own.map(|own| (PathBuf::from(folder), own)));
+            let files = repair.left_out.iter();
+            left_out.extend(files.map(|f| Path::new(folder).join(f)));
+        }
         for mut track in repair.tracks {
             if track.gets_cover {
                 track.tags.cover = cover.clone();
@@ -340,28 +387,51 @@ fn plan_repair(
         }
     }
     unrepaired_folders.sort();
-    moves.check()?;
+    let is_chosen = |folder: &Path| {
+        let name = folder_name(folder);
+        name.is_some_and(|name| req.decisions.contains_key(&name))
+    };
+    let chosen: Vec<&PathBuf> = moves
+        .song_folders
+        .iter()
+        .filter(|f| in_place || is_chosen(f))
+        .collect();
+    moves.check(chosen.iter().copied())?;
+    if !in_place {
+        for folder in &chosen {
+            check_destination_outside_library(library, moves.root_of(folder))?;
+        }
+    }
+    let is_included = |path: &Path| {
+        in_place || (moves.folder_of(path).is_some_and(is_chosen) && !left_out.contains(path))
+    };
 
     // Links are not copied, but in place they are in the way
-    let mut seen_targets: HashSet<PathBuf> = contents
-        .dirs
-        .iter()
-        .chain(&contents.skipped)
-        .cloned()
-        .collect();
+    let mut seen_targets: HashSet<PathBuf> = match in_place {
+        true => contents
+            .dirs
+            .iter()
+            .chain(&contents.skipped)
+            .map(|p| library.join(p))
+            .collect(),
+        false => HashSet::new(),
+    };
     let mut jobs = Vec::new();
     let mut videos = Vec::new();
-    for file in &contents.files {
+    for file in contents.files.iter().filter(|f| is_included(f)) {
         let repair = repairs.remove(file);
-        let target = match &repair {
+        let renamed = match &repair {
             Some(repair) => file.with_file_name(&repair.target_name),
             None => file.clone(),
         };
         // In place, files are renamed before their folder is moved
-        if target != *file && contents.skipped.contains(&target) {
-            return Err(msg!("backend.error.sameTarget", path = &target));
+        if in_place && renamed != *file && contents.skipped.contains(&renamed) {
+            return Err(msg!("backend.error.sameTarget", path = &renamed));
         }
-        let target = moves.target_of(&target);
+        let target = moves.target_of(&renamed);
+        if !in_place && target.symlink_metadata().is_ok() {
+            return Err(msg!("backend.error.targetExists", path = &target));
+        }
         if !seen_targets.insert(target.clone()) {
             return Err(msg!("backend.error.sameTarget", path = &target));
         }
@@ -374,6 +444,7 @@ fn plan_repair(
         jobs.push(CopyJob {
             source: library.join(file),
             target,
+            folder: moves.folder_of(file).map(Path::to_owned),
             tags: repair.map(|r| r.tags).unwrap_or_default(),
         });
     }
@@ -383,29 +454,22 @@ fn plan_repair(
     let empty = contents
         .dirs
         .iter()
-        .filter(|d| !with_files.contains(d.as_path()))
+        .filter(|d| !with_files.contains(d.as_path()) && is_included(d))
         .map(|d| moves.target_of(d));
-    let mut dirs: BTreeSet<PathBuf> = BTreeSet::new();
-    for path in jobs
+    let mut dirs: BTreeSet<PathBuf> = empty.collect();
+    dirs.extend(
+        jobs.iter()
+            .filter_map(|j| j.target.parent().map(Path::to_owned)),
+    );
+    let outer: Vec<PathBuf> = dirs
         .iter()
-        .map(|j| j.target.clone())
-        .chain(empty.map(|d| d.join("_")))
-    {
-        dirs.extend(path.ancestors().skip(1).map(Path::to_owned));
-    }
-    dirs.remove(Path::new(""));
-    // A link would even lead to somewhere else
-    let not_folders: HashSet<String> = (contents.skipped.iter())
-        .chain(&contents.files)
-        .chain(jobs.iter().map(|j| &j.target))
-        .map(|p| p.to_string_lossy().to_lowercase())
+        .flat_map(|d| d.ancestors().skip(1))
+        .filter(|d| !in_place || (d.starts_with(library) && *d != library))
+        .map(Path::to_owned)
         .collect();
-    if let Some(dir) = dirs
-        .iter()
-        .find(|d| not_folders.contains(&d.to_string_lossy().to_lowercase()))
-    {
-        return Err(msg!("backend.error.notAFolder", path = dir));
-    }
+    dirs.extend(outer);
+    dirs.remove(library);
+    check_dirs(&dirs, &jobs, library, contents, in_place)?;
 
     Ok(RepairPlan {
         jobs,
@@ -414,6 +478,44 @@ fn plan_repair(
         repaired_folders,
         unrepaired_folders,
     })
+}
+
+/// A file or a link in the place of a folder. A link would even lead to somewhere else.
+fn check_dirs(
+    dirs: &BTreeSet<PathBuf>,
+    jobs: &[CopyJob],
+    library: &Path,
+    contents: &Contents,
+    in_place: bool,
+) -> Result<(), Message> {
+    let mut not_folders: HashSet<String> = jobs
+        .iter()
+        .map(|j| j.target.to_string_lossy().to_lowercase())
+        .collect();
+    if in_place {
+        let existing = contents.skipped.iter().chain(&contents.files);
+        not_folders.extend(existing.map(|p| library.join(p).to_string_lossy().to_lowercase()));
+    }
+    let library_root = resolve_path(library)
+        .map_err(|e| msg!("backend.error.cannotRead", path = library, reason = raw(e)))?;
+    for dir in dirs {
+        if not_folders.contains(&dir.to_string_lossy().to_lowercase())
+            || (dir.symlink_metadata().is_ok() && !dir.is_dir())
+        {
+            return Err(msg!("backend.error.notAFolder", path = dir));
+        }
+        // The destination may contain links, but not to the library
+        let resolved = resolve_path(dir)
+            .map_err(|e| msg!("backend.error.cannotRead", path = dir, reason = raw(e)))?;
+        if !in_place && resolved.starts_with(&library_root) {
+            return Err(msg!(
+                "backend.error.destinationInLibrary",
+                destination = dir,
+                library = library
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn as_video(repair: &TrackRepair, target: &Path) -> OfficialVideo {
@@ -437,105 +539,107 @@ fn as_video(repair: &TrackRepair, target: &Path) -> OfficialVideo {
     }
 }
 
-pub fn create_repaired_copy_impl(
-    req: RepairRequest,
+/// An `Err` means that nothing was copied. If it fails later, the result says so.
+pub fn copy_to_destination_impl(
+    mut req: RepairRequest,
     mut on_progress: impl FnMut(ExecuteProgress),
 ) -> Result<RepairResult, Message> {
-    // Pass 1: work out and validate everything. Nothing is written until all of it passes.
-    let (library, contents) = open_library(&req.library_folder)?;
-    let parent = expand_tilde(req.destination_folder.trim());
-    if req.destination_folder.trim().is_empty() || !parent.is_dir() {
-        return Err(msg!(
-            "backend.error.invalidCopyFolder",
-            path = req.destination_folder
-        ));
+    req.settings.in_place = false;
+    let (library, contents) = open_library(&req.settings.library_folder)?;
+    let plan = plan_repair(&library, &contents, &req)?;
+    if plan.jobs.is_empty() {
+        return Err(msg!("backend.error.nothingToCopy"));
     }
-    let name = copy_name(&library)?;
-    let copy = parent.join(&name);
-    let partial = parent.join(format!("{name}.partial"));
-    check_destination_outside_library(&library, &copy)?;
-    for path in [&copy, &partial] {
-        if path.symlink_metadata().is_ok() {
-            return Err(msg!("backend.error.copyExists", path = path));
+    let skipped = contents.skipped.iter().filter(|link| {
+        let parent = link.parent().and_then(folder_name);
+        parent.is_some_and(|p| req.decisions.contains_key(&p))
+    });
+    let mut result = RepairResult {
+        path: req.destination_folder.trim().to_owned(),
+        folders: 0,
+        files: 0,
+        unrepaired_folders: plan.unrepaired_folders,
+        official_videos: plan.videos.len(),
+        skipped_files: skipped.map(|p| p.to_string_lossy().into_owned()).collect(),
+        error: None,
+    };
+    let list_file = expand_tilde(req.official_videos_file.trim());
+    update_video_list(&list_file, plan.videos, &HashMap::new())?;
+
+    let total = plan.jobs.len();
+    let mut last_folder = None;
+    let stopped = |folder: &Path, reason: Message| {
+        msg!("backend.error.stoppedAt", folder = folder, reason = reason)
+    };
+    for dir in &plan.dirs {
+        if let Err(e) = fs::create_dir_all(dir) {
+            let reason = msg!("backend.error.cannotCreate", path = dir, reason = raw(e));
+            result.error = Some(stopped(dir, reason));
+            return Ok(result);
         }
     }
-
-    let RepairPlan {
-        jobs,
-        dirs,
-        mut videos,
-        repaired_folders,
-        unrepaired_folders,
-    } = plan_repair(&library, &contents, &req)?;
-
-    // Pass 2: write into a folder with another name, so an incomplete copy can't be
-    // mistaken for a complete one. create_dir fails if it exists, so it is always ours.
-    let library_root = resolve_path(&library)
-        .map_err(|e| msg!("backend.error.cannotRead", path = &library, reason = raw(e)))?;
-    let partial_root = resolve_path(&partial)
-        .map_err(|e| msg!("backend.error.cannotRead", path = &partial, reason = raw(e)))?;
-    assert!(
-        !partial_root.starts_with(&library_root),
-        "refusing to write inside the library: {partial_root:?}"
-    );
-    for video in &mut videos {
-        video.file = copy.join(&video.file);
+    for job in &plan.jobs {
+        let folder = job.folder.as_deref().unwrap_or(Path::new(""));
+        if last_folder != Some(folder) {
+            last_folder = Some(folder);
+            on_progress(ExecuteProgress {
+                current: result.files,
+                total,
+                message: msg!("backend.progress.copying", name = folder),
+            });
+        }
+        if let Err(e) = copy_to_new_file(job) {
+            result.error = Some(stopped(folder, e));
+            return Ok(result);
+        }
+        result.files += 1;
     }
-    let official_videos = videos.len();
-    let list_file = expand_tilde(req.official_videos_file.trim());
-    update_video_list(&list_file, videos, &HashMap::new())?;
-    fs::create_dir(&partial).map_err(|e| {
-        msg!(
-            "backend.error.cannotCreate",
-            path = &partial,
-            reason = raw(e)
-        )
-    })?;
-    let written = write_copy(&partial, &dirs, &jobs, &mut on_progress).and_then(|()| {
-        fs::rename(&partial, &copy)
-            .map_err(|e| msg!("backend.error.cannotCreate", path = &copy, reason = raw(e)))
+    result.folders = plan
+        .jobs
+        .iter()
+        .filter_map(|j| j.folder.as_deref())
+        .collect::<HashSet<_>>()
+        .len();
+    on_progress(ExecuteProgress {
+        current: total,
+        total,
+        message: msg!("backend.progress.copied"),
     });
-    if let Err(error) = written {
-        return Err(match fs::remove_dir_all(&partial) {
-            Ok(()) => msg!("backend.error.copyRemoved", reason = error),
-            Err(e) => msg!(
-                "backend.error.copyLeft",
-                reason = error,
-                path = &partial,
-                problem = raw(e)
-            ),
-        });
-    }
+    Ok(result)
+}
 
-    Ok(RepairResult {
-        path: copy.to_string_lossy().into_owned(),
-        repaired_folders,
-        unrepaired_folders,
-        copied_files: jobs.len(),
-        official_videos,
-        skipped_files: contents
-            .skipped
-            .iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect(),
-    })
+/// Under another name until it is complete, so that a song is either there or not.
+fn copy_to_new_file(job: &CopyJob) -> Result<(), Message> {
+    let temp = job.target.with_file_name(TEMP_NAME);
+    let describe = |e| {
+        msg!(
+            "backend.error.copyingFailed",
+            path = &job.source,
+            reason = Message::from_error(e)
+        )
+    };
+    let copied = remove_left_temp(&temp)
+        .and_then(|()| copy_file(job, &temp))
+        .map_err(describe)
+        .and_then(|()| rename_file(&temp, &job.target));
+    if copied.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    copied
 }
 
 /// An `Err` means that nothing was changed. If it fails later, the result says so.
 pub fn repair_in_place_impl(
-    req: RepairRequest,
+    mut req: RepairRequest,
     mut on_progress: impl FnMut(ExecuteProgress),
-) -> Result<InPlaceResult, Message> {
-    let (library, contents) = open_library(&req.library_folder)?;
-    let mut plan = plan_repair(&library, &contents, &req)?;
-    for video in &mut plan.videos {
-        video.file = library.join(&video.file);
-    }
+) -> Result<RepairResult, Message> {
+    req.settings.in_place = true;
+    let (library, contents) = open_library(&req.settings.library_folder)?;
+    let plan = plan_repair(&library, &contents, &req)?;
     let official_videos = plan.videos.len();
 
     let mut by_folder: BTreeMap<PathBuf, Vec<CopyJob>> = BTreeMap::new();
-    for mut job in plan.jobs {
-        job.target = library.join(&job.target);
+    for job in plan.jobs {
         if job.source != job.target || !job.tags.is_empty() {
             let folder = job.source.parent().unwrap_or(&library).to_owned();
             by_folder.entry(folder).or_default().push(job);
@@ -554,23 +658,24 @@ pub fn repair_in_place_impl(
     update_video_list(&list_file, plan.videos, &renamed)
         .map_err(|e| msg!("backend.error.nothingChanged", reason = e))?;
 
-    let mut result = InPlaceResult {
+    let mut result = RepairResult {
         path: library.to_string_lossy().into_owned(),
-        repaired_folders: plan.repaired_folders,
+        folders: plan.repaired_folders,
+        files: 0,
         unrepaired_folders: plan.unrepaired_folders,
-        changed_files: 0,
         official_videos,
+        skipped_files: Vec::new(),
         error: None,
     };
     for (done, (folder, jobs)) in by_folder.iter().enumerate() {
         let name = folder.file_name().unwrap_or_default().to_string_lossy();
         on_progress(ExecuteProgress {
-            current: result.changed_files,
+            current: result.files,
             total,
             message: msg!("backend.progress.repairing", name = name.as_ref()),
         });
         if let Err(e) = repair_folder_in_place(folder, jobs) {
-            result.repaired_folders = done;
+            result.folders = done;
             result.error = Some(msg!(
                 "backend.error.stoppedAt",
                 folder = name.as_ref(),
@@ -578,7 +683,7 @@ pub fn repair_in_place_impl(
             ));
             return Ok(result);
         }
-        result.changed_files += jobs.len();
+        result.files += jobs.len();
     }
     if let Err(e) = move_folders(&library, &contents, &plan.dirs, &by_folder) {
         result.error = Some(msg!("backend.error.movingFailed", reason = e));
@@ -628,19 +733,24 @@ fn move_folders(
         return Ok(());
     }
     for dir in new_dirs {
-        let dir = library.join(dir);
-        fs::create_dir_all(&dir)
-            .map_err(|e| msg!("backend.error.cannotCreate", path = &dir, reason = raw(e)))?;
+        fs::create_dir_all(dir)
+            .map_err(|e| msg!("backend.error.cannotCreate", path = dir, reason = raw(e)))?;
     }
     rename_all(library, moves)?;
     // The inner ones first. It fails for folders that still contain something, which stay.
-    for dir in contents
-        .dirs
-        .iter()
-        .rev()
-        .filter(|d| !new_dirs.contains(*d))
-    {
-        let _ = fs::remove_dir(library.join(dir));
+    let old_dirs = contents.dirs.iter().rev().map(|d| library.join(d));
+    for dir in old_dirs.filter(|d| !new_dirs.contains(d)) {
+        let _ = fs::remove_dir(dir);
+    }
+    Ok(())
+}
+
+const TEMP_NAME: &str = ".music-varnisher.tmp";
+
+/// Only ever a copy, so one that was left by a crash can be deleted.
+fn remove_left_temp(temp: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    if temp.symlink_metadata().is_ok() {
+        fs::remove_file(temp)?;
     }
     Ok(())
 }
@@ -648,11 +758,8 @@ fn move_folders(
 /// The tags are written to a copy that then replaces the file, so there is a complete file
 /// at any time.
 fn replace_with_tagged(folder: &Path, job: &CopyJob) -> Result<(), Box<dyn std::error::Error>> {
-    // Only ever a copy, so one that was left by a crash can be deleted
-    let temp = folder.join(".music-varnisher.tmp");
-    if temp.symlink_metadata().is_ok() {
-        fs::remove_file(&temp)?;
-    }
+    let temp = folder.join(TEMP_NAME);
+    remove_left_temp(&temp)?;
     let replaced = copy_file(job, &temp).and_then(|()| {
         // On the disk before the original goes away
         fs::File::open(&temp)?.sync_all()?;
@@ -712,47 +819,6 @@ fn rename_file(from: &Path, to: &Path) -> Result<(), Message> {
     })
 }
 
-fn write_copy(
-    root: &Path,
-    dirs: &BTreeSet<PathBuf>,
-    jobs: &[CopyJob],
-    on_progress: &mut impl FnMut(ExecuteProgress),
-) -> Result<(), Message> {
-    for dir in dirs {
-        let dir = root.join(dir);
-        // Some may only differ in case, which is the same folder on some systems
-        fs::create_dir_all(&dir)
-            .map_err(|e| msg!("backend.error.cannotCreate", path = &dir, reason = raw(e)))?;
-    }
-    let total = jobs.len();
-    let mut last_folder = None;
-    for (current, job) in jobs.iter().enumerate() {
-        let folder = job.target.parent();
-        if folder != last_folder {
-            last_folder = folder;
-            let name = folder.unwrap_or(Path::new("")).to_string_lossy();
-            on_progress(ExecuteProgress {
-                current,
-                total,
-                message: msg!("backend.progress.copying", name = name.as_ref()),
-            });
-        }
-        copy_file(job, &root.join(&job.target)).map_err(|e| {
-            msg!(
-                "backend.error.copyingFailed",
-                path = &job.source,
-                reason = Message::from_error(e)
-            )
-        })?;
-    }
-    on_progress(ExecuteProgress {
-        current: total,
-        total,
-        message: msg!("backend.progress.copyCreated"),
-    });
-    Ok(())
-}
-
 /// Keeps the modification time, as importing sorts by it.
 fn copy_file(job: &CopyJob, target: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let metadata = fs::metadata(&job.source)?;
@@ -782,8 +848,11 @@ fn copy_file(job: &CopyJob, target: &Path) -> Result<(), Box<dyn std::error::Err
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::CheckSettings;
     use music_varnisher::actions::cover_art::{CoverChoice, option_from_image};
-    use music_varnisher::actions::library_repair::{FixKind, NumberSource, RepairDecisions};
+    use music_varnisher::actions::library_repair::{
+        FixKind, NumberSource, RepairDecisions, TrackEdit,
+    };
     use music_varnisher::actions::name_shortener::default_noise_words;
     use music_varnisher::backend::cover::{CoverRef, CoverSource, test_image, to_cover};
     use music_varnisher::backend::id3_wrapper::{read_cover_data, read_track_tags};
@@ -843,14 +912,37 @@ mod tests {
             .collect()
     }
 
+    /// Everything except for new names of files and folders
+    const ACTIONS: [&str; 6] = [
+        "album_tagging",
+        "cover_art",
+        "name_shortening",
+        "lyrics_lookup",
+        "genre_lookup",
+        "volume_normalisation",
+    ];
+
+    fn settings(library: &Path) -> CheckSettings {
+        CheckSettings {
+            library_folder: library.to_string_lossy().into_owned(),
+            in_place: true,
+            actions: ACTIONS.map(str::to_owned).to_vec(),
+            noise_words: default_noise_words(),
+            tag_rules: Vec::new(),
+        }
+    }
+
+    fn check_with(req: &RepairRequest) -> LibraryCheck {
+        let req = CheckLibraryRequest {
+            settings: req.settings.clone(),
+            decisions: req.decisions.clone(),
+        };
+        check_library_impl(req, |_| {}).unwrap()
+    }
+
     fn check(library: &Path) -> LibraryCheck {
         let req = CheckLibraryRequest {
-            library_folder: library.to_string_lossy().into_owned(),
-            noise_words: default_noise_words(),
-            uniform_names: false,
-            artist_album_folders: false,
-            track_volume: false,
-            tag_rules: Vec::new(),
+            settings: settings(library),
             decisions: HashMap::new(),
         };
         check_library_impl(req, |_| {}).unwrap()
@@ -858,13 +950,8 @@ mod tests {
 
     fn request(root: &TempDir, folders: &[&str]) -> RepairRequest {
         RepairRequest {
-            library_folder: root.0.join("Library").to_string_lossy().into_owned(),
-            destination_folder: root.0.to_string_lossy().into_owned(),
-            noise_words: default_noise_words(),
-            uniform_names: false,
-            artist_album_folders: false,
-            track_volume: false,
-            tag_rules: Vec::new(),
+            settings: settings(&root.0.join("Library")),
+            destination_folder: root.0.join("Copy").to_string_lossy().into_owned(),
             decisions: folders
                 .iter()
                 .map(|f| (f.to_string(), RepairDecisions::default()))
@@ -873,8 +960,20 @@ mod tests {
         }
     }
 
+    fn with_action(mut req: RepairRequest, action: &str) -> RepairRequest {
+        req.settings.actions.push(action.to_owned());
+        req
+    }
+
+    /// Must not fail, neither before nor while writing
+    fn copy(req: RepairRequest) -> RepairResult {
+        let result = copy_to_destination_impl(req, |_| {}).unwrap();
+        assert_eq!(result.error, None);
+        result
+    }
+
     #[test]
-    fn repaired_copy_is_complete_and_leaves_the_library_alone() {
+    fn copies_are_complete_and_leave_the_library_alone() {
         let root = create_library("repair-copy");
         let library = root.0.join("Library");
         let before = snapshot(&library);
@@ -888,20 +987,20 @@ mod tests {
             .collect();
         assert_eq!(problems, ["Broken", "Conflict"]);
 
-        let result = create_repaired_copy_impl(request(&root, &problems), |_| {}).unwrap();
-        assert_eq!(result.repaired_folders, 1);
+        let result = copy(request(&root, &["Broken", "Conflict", "Fine"]));
+        assert_eq!((result.folders, result.files), (3, before.len()));
         assert_eq!(result.unrepaired_folders, ["Conflict"]);
         assert_eq!(snapshot(&library), before, "the library was modified");
 
-        let copy = root.0.join("Library (repaired)");
-        let after = snapshot(&copy);
+        let copied = root.0.join("Copy");
+        let after = snapshot(&copied);
         assert_eq!(after.len(), before.len());
         for file in &before {
             if file.0 != Path::new("Broken/01. Band - X.mp3") {
                 assert!(after.contains(file), "{:?} is not an exact copy", file.0);
             }
         }
-        let repaired = copy.join("Broken/01. X.mp3");
+        let repaired = copied.join("Broken/01. X.mp3");
         let tags = read_track_tags(&repaired).unwrap();
         assert_eq!(tags.title.as_deref(), Some("X"));
         assert_eq!(tags.artist.as_deref(), Some("Band"));
@@ -910,49 +1009,89 @@ mod tests {
             before[0].2
         );
 
-        let again = check(&copy);
+        let again = check(&copied);
         let broken = again.folders.iter().find(|f| f.name == "Broken").unwrap();
         assert!(broken.report.fixes.is_empty());
 
-        // A second run must not touch the first copy
-        assert!(create_repaired_copy_impl(request(&root, &problems), |_| {}).is_err());
-        assert_eq!(snapshot(&copy), after);
+        // A second run must not touch the first copies, but other folders can be added
+        for folders in [&["Broken"][..], &["Fine", "Conflict"]] {
+            assert!(copy_to_destination_impl(request(&root, folders), |_| {}).is_err());
+        }
+        assert_eq!(snapshot(&copied), after);
+        add_track(&library.join("New"), "01. N.mp3", "New", "N", 1);
+        assert_eq!(copy(request(&root, &["New"])).folders, 1);
+        assert_eq!(snapshot(&copied).len(), after.len() + 1);
     }
 
     #[test]
-    fn uniform_names_reach_the_copy_and_keep_earlier_decisions() {
+    fn only_the_chosen_folders_and_songs_are_copied() {
+        let root = create_library("copy-some");
+        let library = root.0.join("Library");
+        fs::write(library.join("notes.txt"), b"loose").unwrap();
+        fs::create_dir(library.join("Papers")).unwrap();
+        fs::write(library.join("Papers/a.txt"), b"no songs").unwrap();
+        add_track(&library.join("Conflict/Extra"), "01. E.mp3", "Eve", "E", 1);
+        let own = root.0.join("Own");
+        let mut req = request(&root, &["Fine", "Conflict"]);
+        req.decisions.get_mut("Fine").unwrap().destination =
+            Some(format!(" {} ", own.to_string_lossy()));
+        let out = TrackEdit {
+            left_out: true,
+            ..Default::default()
+        };
+        let conflict = req.decisions.get_mut("Conflict").unwrap();
+        conflict.tracks.insert("03. R.mp3".to_owned(), out);
+        copy(req.clone());
+        let copied = files_in(&root.0.join("Copy"));
+        // Without Bob's song there is no conflict, and "Conflict/Extra" was not chosen
+        assert_eq!(copied, ["Conflict/01. P.mp3", "Conflict/02. Q.mp3"]);
+        assert_eq!(files_in(&own), ["Fine/01. One.mp3", "Fine/cover.jpg"]);
+
+        // In place it is not changed either
+        let mut req = with_action(req, "track_sorting");
+        req.settings.actions.retain(|a| a != "cover_art");
+        let result = repair_in_place_impl(req, |_| {}).unwrap();
+        assert_eq!(result.error, None);
+        let files = files_in(&library.join("Conflict"));
+        assert_eq!(
+            files,
+            ["03. R.mp3", "Extra/01. E.mp3", "T001-P.mp3", "T002-Q.mp3"]
+        );
+    }
+
+    #[test]
+    fn typed_numbers_are_written_without_a_known_order() {
+        let root = create_library("typed-number");
+        let dir = root.0.join("Library/Loose");
+        add_track(&dir, "A.mp3", "Band", "A", 0);
+        add_track(&dir, "B.mp3", "Band", "B", 0);
+        let mut req = with_action(request(&root, &["Loose"]), "track_sorting");
+        let edit = TrackEdit {
+            number: Some(5),
+            ..Default::default()
+        };
+        let decisions = req.decisions.get_mut("Loose").unwrap();
+        decisions.tracks.insert("B.mp3".to_owned(), edit);
+        let result = repair_in_place_impl(req, |_| {}).unwrap();
+        assert_eq!((result.folders, result.files), (1, 1));
+        let number = |file: &str| read_track_tags(&dir.join(file)).unwrap().number;
+        assert_eq!((number("A.mp3"), number("B.mp3")), (Some(0), Some(5)));
+    }
+
+    #[test]
+    fn uniform_names_reach_the_copies_and_keep_earlier_decisions() {
         let root = create_library("repair-uniform-copy");
         let conflict = RepairDecisions {
             artist: Some("Ana".to_owned()),
             ..Default::default()
         };
-        let mut req = request(&root, &["Fine", "Broken"]);
-        req.uniform_names = true;
+        let mut req = with_action(request(&root, &["Fine", "Broken"]), "track_sorting");
         req.decisions.insert("Conflict".to_owned(), conflict);
-
-        let checked = check_library_impl(
-            CheckLibraryRequest {
-                library_folder: req.library_folder.clone(),
-                noise_words: req.noise_words.clone(),
-                uniform_names: true,
-                artist_album_folders: false,
-                track_volume: false,
-                tag_rules: Vec::new(),
-                decisions: req.decisions.clone(),
-            },
-            |_| {},
-        )
-        .unwrap();
-        for folder in &checked.folders {
+        for folder in &check_with(&req).folders {
             assert!(!folder.report.fixes.is_empty(), "{}", folder.name);
             assert!(folder.report.fixes.iter().all(|f| f.enabled));
         }
-
-        create_repaired_copy_impl(req, |_| {}).unwrap();
-        let files: Vec<PathBuf> = snapshot(&root.0.join("Library (repaired)"))
-            .into_iter()
-            .map(|(file, _, _)| file)
-            .collect();
+        copy(req);
         let expected = [
             "Broken/T001-X.mp3",
             "Broken/T002-Y.mp3",
@@ -962,7 +1101,87 @@ mod tests {
             "Fine/T001-One.mp3",
             "Fine/cover.jpg",
         ];
-        assert_eq!(files, expected.map(PathBuf::from));
+        assert_eq!(files_in(&root.0.join("Copy")), expected);
+    }
+
+    #[test]
+    fn downloads_are_copied_in_the_order_they_were_saved() {
+        let root = create_library("copy-downloads");
+        let library = root.0.join("Library");
+        let dir = library.join("Downloads");
+        for (seconds, title) in [(3, "A"), (1, "B"), (2, "C")] {
+            let name = format!("Band - {title} (Official Video).mp3");
+            add_track(&dir, &name, "Band", &format!("Band - {title}"), 0);
+            let file = OpenOptions::new().write(true).open(dir.join(&name));
+            let time = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
+            file.unwrap().set_modified(time).unwrap();
+        }
+        let req = with_action(request(&root, &["Downloads"]), "track_sorting");
+        let result = copy(req.clone());
+        assert_eq!(result.official_videos, 3);
+        assert!(result.unrepaired_folders.is_empty());
+        let copied = root.0.join("Copy/Downloads");
+        assert_eq!(
+            files_in(&copied),
+            ["T001-B.mp3", "T002-C.mp3", "T003-A.mp3"]
+        );
+        let tags = read_track_tags(&copied.join("T001-B.mp3")).unwrap();
+        assert_eq!((tags.title.as_deref(), tags.number), (Some("B"), Some(1)));
+
+        // In place the times say nothing, so there are no numbers
+        repair_in_place_impl(req, |_| {}).unwrap();
+        assert_eq!(files_in(&dir), ["A.mp3", "B.mp3", "C.mp3"]);
+    }
+
+    #[test]
+    fn unwanted_tags_go_and_genres_are_written() {
+        use id3::{TagLike, Version, frame::Comment};
+        use music_varnisher::backend::tag_rules::TagRule;
+        let root = create_library("copy-unwanted");
+        let source = root.0.join("Library/Fine/01. One.mp3");
+        // An ID3v1 tag at the end, as downloaders leave it
+        let mut bytes = b"audio".to_vec();
+        bytes.extend(b"TAG");
+        bytes.resize(bytes.len() + 125, 0);
+        fs::write(&source, &bytes).unwrap();
+        let mut tag = id3::Tag::new();
+        tag.set_artist("Band");
+        tag.set_album("Album");
+        tag.set_track(1);
+        tag.add_frame(Comment {
+            lang: "eng".to_owned(),
+            description: String::new(),
+            text: "https://www.youtube.com/watch?v=1".to_owned(),
+        });
+        tag.write_to_path(&source, Version::Id3v24).unwrap();
+        let before = fs::read(&source).unwrap();
+
+        let rule = |frame: &str, pattern: &str| TagRule {
+            frame: frame.to_owned(),
+            pattern: pattern.to_owned(),
+        };
+        let mut req = request(&root, &["Fine"]);
+        req.settings.tag_rules = vec![rule("COMM", "youtube"), rule("ID3v1", "")];
+        let genres = vec!["jazz".to_owned(), "cool jazz".to_owned()];
+        req.decisions.get_mut("Fine").unwrap().online_genres = Some(genres.clone());
+        copy(req.clone());
+        let copied = root.0.join("Copy/Fine/01. One.mp3");
+        let tags = read_track_tags(&copied).unwrap();
+        let labels: Vec<String> = tags.frames.iter().map(|(k, _)| k.label()).collect();
+        assert!(!labels.iter().any(|l| l == "COMM" || l == "ID3v1"));
+        assert_eq!(tags.artist.as_deref(), Some("Band"));
+        assert_eq!(tags.genres, genres);
+        assert!(fs::read(&copied).unwrap().ends_with(b"audio"));
+        assert_eq!(fs::read(&source).unwrap(), before, "the source is changed");
+
+        let mut bad = req.clone();
+        bad.decisions.get_mut("Fine").unwrap().online_genres = Some(vec![" ".to_owned()]);
+        let error = copy_to_destination_impl(bad, |_| {}).unwrap_err();
+        assert_eq!(error.id, "backend.error.invalidGenres");
+
+        req.settings.tag_rules = vec![rule("APIC", "")];
+        let error = copy_to_destination_impl(req, |_| {}).unwrap_err();
+        assert!(error.to_string().contains("APIC"));
     }
 
     #[test]
@@ -997,20 +1216,22 @@ mod tests {
         };
         let before = snapshot(&library);
 
-        create_repaired_copy_impl(req.clone(), |_| {}).unwrap();
+        copy(req.clone());
         assert_eq!(snapshot(&library), before, "the library was modified");
-        assert_eq!(
-            gains(&root.0.join("Library (repaired)/Broken")),
-            [Some(-652); 2]
-        );
+        assert_eq!(gains(&root.0.join("Copy/Broken")), [Some(-652); 2]);
 
         let result = repair_in_place_impl(req.clone(), |_| {}).unwrap();
-        assert_eq!((result.error, result.changed_files), (None, 2));
+        assert_eq!((result.error, result.files), (None, 2));
         assert_eq!(gains(&folder), [Some(-652); 2]);
         // The files have changed, but they don't need a measurement any more
         let again = check_folder(&folder, &req.decisions["Broken"], &Default::default()).unwrap();
         assert!(!again.report.needs_volume && again.report.volume_problem.is_none());
         assert!(again.report.fixes.iter().all(|f| f.kind != FixKind::Volume));
+
+        // Another change means that the measurement is outdated
+        add_track(&folder, "02. Y.mp3", "Band", "Other", 2);
+        let error = repair_in_place_impl(req, |_| {}).unwrap_err();
+        assert_eq!(error.id, "backend.error.songsChanged");
     }
 
     #[test]
@@ -1032,18 +1253,18 @@ mod tests {
         let before = snapshot(&library);
 
         fs::write(&cached, "[00:02.00]Changed").unwrap();
-        assert!(create_repaired_copy_impl(req.clone(), |_| {}).is_err());
+        assert!(copy_to_destination_impl(req.clone(), |_| {}).is_err());
         assert!(repair_in_place_impl(req.clone(), |_| {}).is_err());
         assert_eq!(fs::read_dir(&root.0).unwrap().count(), 2, "no copy");
 
         fs::write(&cached, "[00:02.00]Words").unwrap();
-        create_repaired_copy_impl(req.clone(), |_| {}).unwrap();
+        copy(req.clone());
         assert_eq!(snapshot(&library), before, "the library was modified");
         let expected = ("One".to_owned(), LyricsState::Timed);
-        assert_eq!(state(&root.0.join("Library (repaired)")), expected);
+        assert_eq!(state(&root.0.join("Copy")), expected);
 
         let result = repair_in_place_impl(req.clone(), |_| {}).unwrap();
-        assert_eq!((result.error, result.changed_files), (None, 1));
+        assert_eq!((result.error, result.files), (None, 1));
         assert_eq!(state(&library), expected);
         let again = check_folder(
             &library.join("Fine"),
@@ -1055,30 +1276,53 @@ mod tests {
     }
 
     #[test]
-    fn failed_copy_leaves_nothing_behind() {
+    fn failed_copy_leaves_only_complete_files() {
         let root = create_library("repair-failure");
         let library = root.0.join("Library");
         // Removing a file once copying started makes it fail in the middle
-        let result = create_repaired_copy_impl(request(&root, &["Broken"]), |progress| {
-            if progress.current > 0 {
+        let req = request(&root, &["Broken", "Fine"]);
+        let result = copy_to_destination_impl(req, |progress| {
+            if progress.message.to_string().contains("Fine") {
                 let _ = fs::remove_file(library.join("Fine/cover.jpg"));
             }
-        });
-        assert!(result.is_err());
-        let left: Vec<_> = fs::read_dir(&root.0)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(left, ["Library"]);
+        })
+        .unwrap();
+        assert!(result.error.is_some());
+        assert_eq!(result.files, 3);
+        let expected = ["Broken/01. X.mp3", "Broken/02. Y.mp3", "Fine/01. One.mp3"];
+        assert_eq!(files_in(&root.0.join("Copy")), expected);
     }
 
     #[test]
-    fn copy_inside_the_library_is_refused() {
+    fn copies_inside_the_library_are_refused() {
         let root = create_library("repair-inside");
-        let mut req = request(&root, &[]);
-        req.destination_folder = req.library_folder.clone();
-        assert!(create_repaired_copy_impl(req, |_| {}).is_err());
-        assert!(!root.0.join("Library/Library (repaired).partial").exists());
+        let library = root.0.join("Library");
+        let before = snapshot(&library);
+        for destination in [
+            library.clone(),
+            library.join("In"),
+            root.0.clone(),
+            PathBuf::new(),
+        ] {
+            let mut req = request(&root, &["Fine"]);
+            req.destination_folder = destination.to_string_lossy().into_owned();
+            assert!(copy_to_destination_impl(req, |_| {}).is_err());
+        }
+        assert_eq!(snapshot(&library), before);
+        assert!(!library.join("In").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copies_never_go_through_a_link_to_the_library() {
+        let root = create_library("copy-link");
+        let library = root.0.join("Library");
+        let before = snapshot(&library);
+        fs::create_dir(root.0.join("Copy")).unwrap();
+        std::os::unix::fs::symlink(&library, root.0.join("Copy/Broken")).unwrap();
+        let error = copy_to_destination_impl(request(&root, &["Broken"]), |_| {}).unwrap_err();
+        assert_eq!(error.id, "backend.error.destinationInLibrary");
+        assert_eq!(snapshot(&library), before);
     }
 
     fn files_in(dir: &Path) -> Vec<String> {
@@ -1096,8 +1340,8 @@ mod tests {
         let req = request(&root, &["Broken", "Conflict"]);
         let result = repair_in_place_impl(req, |_| {}).unwrap();
         assert_eq!(result.error, None);
-        assert_eq!(result.changed_files, 1);
-        assert_eq!(result.repaired_folders, 1);
+        assert_eq!(result.files, 1);
+        assert_eq!(result.folders, 1);
         assert_eq!(result.unrepaired_folders, ["Conflict"]);
 
         let after = snapshot(&library);
@@ -1148,7 +1392,7 @@ mod tests {
         let root = create_library("in-place-stop");
         let library = root.0.join("Library");
         let mut req = request(&root, &["Broken", "Fine"]);
-        req.uniform_names = true;
+        req.settings.actions.push("track_sorting".to_owned());
         // Appears after everything was validated
         let in_the_way = library.join("Fine/T001-One.mp3");
         let result = repair_in_place_impl(req, |progress| {
@@ -1158,7 +1402,7 @@ mod tests {
         })
         .unwrap();
         assert!(result.error.is_some());
-        assert_eq!((result.repaired_folders, result.changed_files), (1, 2));
+        assert_eq!((result.folders, result.files), (1, 2));
         assert_eq!(fs::read(&in_the_way).unwrap(), b"other");
         assert!(library.join("Fine/01. One.mp3").exists());
         assert!(library.join("Broken/T001-X.mp3").exists());
@@ -1207,9 +1451,9 @@ mod tests {
             ]
         };
 
-        let copied = create_repaired_copy_impl(request(&root, &["Videos"]), |_| {}).unwrap();
+        let copied = copy(request(&root, &["Videos"]));
         assert_eq!(copied.official_videos, 2);
-        let in_copy = root.0.join("Library (repaired)/Videos");
+        let in_copy = root.0.join("Copy/Videos");
         assert_eq!(listed(), expected(&in_copy, ["01. A.mp3", "02. B.mp3"]));
 
         // If the list can't be saved, the names have to stay
@@ -1226,7 +1470,7 @@ mod tests {
 
         // Only renamed, so nothing is added but the paths are updated
         let mut req = request(&root, &["Videos"]);
-        req.uniform_names = true;
+        req.settings.actions.push("track_sorting".to_owned());
         assert_eq!(
             repair_in_place_impl(req, |_| {}).unwrap().official_videos,
             0
@@ -1261,10 +1505,11 @@ mod tests {
         let before = snapshot(&library);
 
         // Nothing is chosen yet
-        let copied = create_repaired_copy_impl(request(&root, &["Playlist"]), |_| {}).unwrap();
+        let copied = copy(request(&root, &["Playlist"]));
         assert_eq!(copied.unrepaired_folders, ["Playlist"]);
-        assert_eq!(snapshot(&root.0.join("Library (repaired)")), before);
-        fs::remove_dir_all(root.0.join("Library (repaired)")).unwrap();
+        let in_copy = root.0.join("Copy/Playlist");
+        assert_eq!(snapshot(&in_copy), snapshot(&list));
+        fs::remove_dir_all(root.0.join("Copy")).unwrap();
 
         let image = root.0.join("mine.png");
         fs::write(&image, test_image(9)).unwrap();
@@ -1276,31 +1521,18 @@ mod tests {
         });
         let mut req = request(&root, &["Playlist"]);
         req.decisions.get_mut("Playlist").unwrap().cover = Some(chosen);
-        let again = |req: &RepairRequest| RepairRequest {
-            library_folder: req.library_folder.clone(),
-            destination_folder: req.destination_folder.clone(),
-            noise_words: req.noise_words.clone(),
-            uniform_names: req.uniform_names,
-            artist_album_folders: req.artist_album_folders,
-            track_volume: req.track_volume,
-            tag_rules: req.tag_rules.clone(),
-            decisions: req.decisions.clone(),
-            official_videos_file: req.official_videos_file.clone(),
-        };
-
-        create_repaired_copy_impl(again(&req), |_| {}).unwrap();
+        copy(req.clone());
         assert_eq!(snapshot(&library), before, "the library was modified");
-        let in_copy = root.0.join("Library (repaired)/Playlist");
         assert_eq!(covers(&in_copy), vec![test_image(9); 3]);
 
         // The image is gone, so nothing may be written
         fs::rename(&image, root.0.join("moved.png")).unwrap();
-        assert!(repair_in_place_impl(again(&req), |_| {}).is_err());
+        assert!(repair_in_place_impl(req.clone(), |_| {}).is_err());
         assert_eq!(snapshot(&library), before);
 
         fs::rename(root.0.join("moved.png"), &image).unwrap();
         let result = repair_in_place_impl(req, |_| {}).unwrap();
-        assert_eq!((result.changed_files, result.error), (3, None));
+        assert_eq!((result.files, result.error), (3, None));
         assert_eq!(covers(&list), vec![test_image(9); 3]);
         let checked = check(&library);
         let list = checked.folders.iter().find(|f| f.name == "Playlist");
@@ -1313,10 +1545,7 @@ mod tests {
     }
 
     fn sorted_request(root: &TempDir, folders: &[&str]) -> RepairRequest {
-        RepairRequest {
-            artist_album_folders: true,
-            ..request(root, folders)
-        }
+        with_action(request(root, folders), "artist_album_folders")
     }
 
     /// Folders that trade places, loose songs next to an album, and a folder of images.
@@ -1351,16 +1580,16 @@ mod tests {
         expected.push("Dee/Album/01. Loose.mp3".to_owned());
 
         let before = snapshot(&library);
-        create_repaired_copy_impl(sorted_request(&root, &folders), |_| {}).unwrap();
+        copy(sorted_request(&root, &folders));
         assert_eq!(snapshot(&library), before, "the library was modified");
-        let copy = root.0.join("Library (repaired)");
-        assert_eq!(paths(&copy), expected);
-        assert!(!copy.join("Fine").exists());
-        assert!(copy.join("Band/Album/Scans/Empty").is_dir());
+        let copied = root.0.join("Copy");
+        assert_eq!(paths(&copied), expected);
+        assert!(!copied.join("Fine").exists());
+        assert!(copied.join("Band/Album/Scans/Empty").is_dir());
 
         let result = repair_in_place_impl(sorted_request(&root, &folders), |_| {}).unwrap();
         assert_eq!(result.error, None);
-        assert_eq!(snapshot(&library), snapshot(&copy));
+        assert_eq!(snapshot(&library), snapshot(&copied));
         assert!(!library.join("Fine").exists());
         assert!(library.join("Band/Album/Scans/Empty").is_dir());
         let artist = |file: &str| read_track_tags(&library.join(file)).unwrap().artist;
@@ -1368,16 +1597,7 @@ mod tests {
         assert_eq!(artist("Cem/Album/01. One.mp3").as_deref(), Some("Cem"));
 
         // The sorted library can be checked again, and is fine except for the open choice
-        let req = CheckLibraryRequest {
-            library_folder: library.to_string_lossy().into_owned(),
-            noise_words: default_noise_words(),
-            uniform_names: false,
-            artist_album_folders: true,
-            track_volume: false,
-            tag_rules: Vec::new(),
-            decisions: HashMap::new(),
-        };
-        let checked = check_library_impl(req, |_| {}).unwrap();
+        let checked = check_with(&sorted_request(&root, &[]));
         let state = |f: &CheckedFolder| (f.name.clone(), f.report.fixes.is_empty());
         let state: Vec<_> = checked.folders.iter().map(state).collect();
         let expected = [
@@ -1410,16 +1630,16 @@ mod tests {
     #[test]
     fn two_albums_never_end_up_in_one_folder() {
         let root = create_mixed_library("sort-same");
-        let before = snapshot(&root.0);
         // "Band/Album" is not moved away, so "Fine" can't take its place
-        for in_place in [true, false] {
-            let req = sorted_request(&root, &["Fine"]);
-            let error = match in_place {
-                true => repair_in_place_impl(req, |_| {}).unwrap_err(),
-                false => create_repaired_copy_impl(req, |_| {}).unwrap_err(),
-            };
-            assert!(error.to_string().contains("sameFolder"), "{error}");
-        }
+        let error = repair_in_place_impl(sorted_request(&root, &["Fine"]), |_| {}).unwrap_err();
+        assert_eq!(error.id, "backend.error.sameFolder");
+        // "Fine" and "Other" are the same album
+        add_track(&root.0.join("Library/Other"), "09. O.mp3", "BAND", "O", 9);
+        let before = snapshot(&root.0);
+        let req = sorted_request(&root, &["Fine", "Other"]);
+        let error = copy_to_destination_impl(req, |_| {}).unwrap_err();
+        assert_eq!(error.id, "backend.error.sameFolder");
+        assert!(!root.0.join("Copy").exists());
         assert_eq!(snapshot(&root.0), before);
     }
 

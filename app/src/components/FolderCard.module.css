@@ -10,6 +10,7 @@
 }
 
 .summary {
+  list-style: none;
   display: flex;
   align-items: center;
   gap: 0.6rem;
@@ -17,6 +18,24 @@
   cursor: pointer;
   color: #18181b;
   font-size: 0.92rem;
+}
+
+.summary::-webkit-details-marker {
+  display: none;
+}
+
+.summary::before {
+  flex-shrink: 0;
+  width: 0.45rem;
+  height: 0.6rem;
+  background-color: #71717a;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+  content: "";
+  transition: transform 0.15s;
+}
+
+.folder[open] > .summary::before {
+  transform: rotate(90deg);
 }
 
 .name {
@@ -54,6 +73,12 @@
   border-color: #bbf7d0;
   background-color: #dcfce7;
   color: #166534;
+}
+
+.unreadable {
+  border-color: #fecaca;
+  background-color: #fef2f2;
+  color: #991b1b;
 }
 
 .body {

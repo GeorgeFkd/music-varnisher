@@ -60,7 +60,6 @@ export function TransferSetting({ settings, onImport }: TransferSettingProps) {
     const { noiseWords, tagRules, genreMinVotes } = file.settings ?? {};
     const parts: string[] = [];
     if (file.librarySettings?.actions) parts.push(t("settings.transfer.library"));
-    if (file.repairSettings) parts.push(t("settings.transfer.repair"));
     if (noiseWords) {
       parts.push(t("settings.transfer.words", { count: noiseWords.length }));
     }

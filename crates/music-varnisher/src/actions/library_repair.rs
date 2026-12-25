@@ -1,12 +1,13 @@
-//! Finds problems in a folder of an existing library and works out how to fix them.
+//! Finds problems in a folder of songs and works out how to fix them.
 //!
 //! Nothing is written here. `check_folder` is used both to show the fixes and to apply them,
-//! so what the user sees is what ends up in the repaired copy.
+//! so what the user sees is what is written.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 use serde::{Deserialize, Serialize};
@@ -62,7 +63,18 @@ pub enum FixKind {
 pub enum NumberSource {
     Tags,
     FileNames,
-    Alphabetical,
+    /// The order in which the files were saved, as for downloads
+    Modified,
+}
+
+/// What the user typed in for a song. It wins over every fix.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TrackEdit {
+    pub title: Option<String>,
+    pub number: Option<TrackNumber>,
+    /// Not copied, or not changed in place
+    pub left_out: bool,
 }
 
 /// What the user decided for a folder. By default only the obvious fixes are applied.
@@ -86,6 +98,10 @@ pub struct RepairDecisions {
     /// Of all songs together
     pub measured_gain: Option<MeasuredGain>,
     pub skipped: Vec<FixKind>,
+    /// By file name
+    pub tracks: BTreeMap<String, TrackEdit>,
+    /// Where this folder is copied to, instead of the destination of all
+    pub destination: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -137,6 +153,9 @@ pub struct LyricsQuery {
 pub struct FolderReport {
     pub kind: FolderKind,
     pub track_count: usize,
+    /// The names of an album as they will be, if they are known
+    pub artist: Option<String>,
+    pub album: Option<String>,
     /// An album without any album tag, so looking it up online could help
     pub is_album_missing: bool,
     /// Set if there is no cover anywhere, to look for one online
@@ -153,6 +172,19 @@ pub struct FolderReport {
     pub unreadable: Vec<String>,
     /// Empty if the folder is fine
     pub fixes: Vec<Fix>,
+    /// As they will be, by file name. Without the unreadable ones.
+    pub songs: Vec<Song>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Song {
+    pub file: String,
+    pub target_name: String,
+    pub title: Option<String>,
+    pub number: Option<TrackNumber>,
+    pub lyrics: LyricsState,
+    pub left_out: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -172,6 +204,8 @@ pub struct FolderRepair {
     pub report: FolderReport,
     /// Every readable track, including the ones without changes
     pub tracks: Vec<TrackRepair>,
+    /// File names of the tracks that the user doesn't want
+    pub left_out: Vec<String>,
     /// Not loaded yet, as that isn't needed for showing the fixes
     pub cover: Option<CoverRef>,
     /// Where the folder goes, relative to the library. `None` if it stays.
@@ -197,6 +231,7 @@ struct Track {
     /// The ones that rules can remove
     frames: Vec<(FrameKey, String)>,
     genres: Vec<String>,
+    modified: Option<SystemTime>,
 }
 
 const MISSING: &str = "–";
@@ -241,6 +276,7 @@ fn load_tracks(dir: &Path) -> io::Result<(Vec<Track>, Vec<String>)> {
             track_gain: tags.track_gain,
             frames: tags.frames,
             genres: tags.genres,
+            modified: fs::metadata(&path).and_then(|m| m.modified()).ok(),
         });
     }
     split_number_prefixes(&mut tracks);
@@ -295,6 +331,11 @@ pub struct CheckOptions {
     /// Also the volume of each song on its own
     pub track_gain: bool,
     pub tag_rules: TagRules,
+    /// Songs without any numbers are numbered in the order they were saved, and tags win over
+    /// file names. Only right for new songs, as the times say nothing in an old library.
+    pub order_by_time: bool,
+    /// Problems that are not reported, as the user switched them off
+    pub disabled: Vec<FixKind>,
 }
 
 /// Checks a folder and applies the decisions to the result.
@@ -309,11 +350,32 @@ pub fn check_folder(
         artist_album_in,
         track_gain,
         tag_rules,
+        order_by_time,
+        disabled,
     } = options;
     let (uniform_names, track_gain) = (*uniform_names, *track_gain);
-    let (tracks, unreadable) = load_tracks(dir)?;
+    let (loaded, unreadable) = load_tracks(dir)?;
+    let edit_of = |t: &Track| decisions.tracks.get(&t.file_name);
+    let (left_out, tracks): (Vec<Track>, Vec<Track>) = loaded
+        .into_iter()
+        .partition(|t| edit_of(t).is_some_and(|e| e.left_out));
+    // They stay in the folder, so their names are taken
+    let others: Vec<String> = unreadable
+        .iter()
+        .chain(left_out.iter().map(|t| &t.file_name))
+        .cloned()
+        .collect();
+    let new_titles: Vec<Option<&str>> = tracks
+        .iter()
+        .map(|t| Some(edit_of(t)?.title.as_deref()?.trim()).filter(|t| !t.is_empty()))
+        .collect();
+    let typed_numbers: Vec<Option<TrackNumber>> = tracks
+        .iter()
+        .map(|t| edit_of(t)?.number.filter(|&n| n > 0))
+        .collect();
     let kind = decisions.kind.unwrap_or_else(|| guess_kind(&tracks));
-    let is_enabled = |fix: FixKind| !decisions.skipped.contains(&fix);
+    let is_offered = |fix: FixKind| !disabled.contains(&fix);
+    let is_enabled = |fix: FixKind| is_offered(fix) && !decisions.skipped.contains(&fix);
 
     let mut is_album_missing = false;
     let mut fixes = Vec::new();
@@ -324,14 +386,16 @@ pub fn check_folder(
 
     if kind == FolderKind::Album && !tracks.is_empty() {
         let artists: Vec<Option<&str>> = tracks.iter().map(|t| t.artist.as_deref()).collect();
-        album_artist = artists[0].map(str::to_owned);
-        if let Some(fix) = check_tag(
-            FixKind::Artist,
-            &tracks,
-            &artists,
-            decisions.artist.as_deref(),
-            Vec::new(),
-        ) {
+        album_artist = shared_value(&artists);
+        if is_offered(FixKind::Artist)
+            && let Some(fix) = check_tag(
+                FixKind::Artist,
+                &tracks,
+                &artists,
+                decisions.artist.as_deref(),
+                Vec::new(),
+            )
+        {
             album_artist = fix.chosen_name.clone();
             new_artist = album_artist.clone().filter(|_| is_enabled(FixKind::Artist));
             fixes.push(fix);
@@ -339,28 +403,32 @@ pub fn check_folder(
 
         let albums: Vec<Option<&str>> = tracks.iter().map(|t| t.album.as_deref()).collect();
         let mut suggestions = Vec::new();
-        if albums.iter().all(Option::is_none) {
+        if is_offered(FixKind::Album) && albums.iter().all(Option::is_none) {
             is_album_missing = true;
             suggestions.extend(decisions.online_album.clone());
             let folder_name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
             suggestions.extend(folder_name.filter(|n| Some(n) != decisions.online_album.as_ref()));
         }
-        common_album = albums[0].map(str::to_owned);
-        if let Some(fix) = check_tag(
-            FixKind::Album,
-            &tracks,
-            &albums,
-            decisions.album.as_deref(),
-            suggestions,
-        ) {
+        common_album = shared_value(&albums);
+        if is_offered(FixKind::Album)
+            && let Some(fix) = check_tag(
+                FixKind::Album,
+                &tracks,
+                &albums,
+                decisions.album.as_deref(),
+                suggestions,
+            )
+        {
             common_album = fix.chosen_name.clone();
             new_album = common_album.clone().filter(|_| is_enabled(FixKind::Album));
             fixes.push(fix);
         }
     }
 
+    // Without any songs there is nothing to report
     let current_covers: Vec<_> = tracks
         .iter()
+        .filter(|_| is_offered(FixKind::Cover))
         .map(|t| (t.file_name.as_str(), t.cover.as_ref()))
         .collect();
     let covers = check_covers(
@@ -370,7 +438,7 @@ pub fn check_folder(
         decisions.cover.as_ref(),
         decisions.online_cover.as_ref(),
     )?;
-    let is_cover_missing = covers.state == CoverState::Missing && !tracks.is_empty();
+    let is_cover_missing = covers.state == CoverState::Missing && !current_covers.is_empty();
     let cover_query = match (is_cover_missing, kind, &album_artist, &common_album) {
         (true, FolderKind::Album, Some(artist), Some(album)) => Some(CoverQuery {
             artist: artist.clone(),
@@ -398,7 +466,11 @@ pub fn check_folder(
 
     let titles: Vec<Option<String>> = tracks
         .iter()
-        .map(|t| t.title.as_deref().and_then(|title| clean(title, t)))
+        .zip(&new_titles)
+        .map(|(t, typed)| match typed {
+            Some(_) => None,
+            None => t.title.as_deref().and_then(|title| clean(title, t)),
+        })
         .collect();
     let title_changes = tracks.iter().zip(&titles).filter_map(|(track, title)| {
         Some(Change {
@@ -418,7 +490,7 @@ pub fn check_folder(
             .iter()
             .map(|t| clean(&t.name, t).unwrap_or_else(|| t.name.clone()))
             .collect(),
-        &unreadable,
+        &others,
     );
     let name_changes = tracks.iter().zip(&cleaned_names).filter_map(|(t, name)| {
         (t.name != *name).then(|| Change {
@@ -437,11 +509,13 @@ pub fn check_folder(
         .enumerate()
         .filter(|(_, track)| track.lyrics != LyricsState::Timed)
         .filter_map(|(i, track)| {
-            let title = titles[i].as_ref().or(track.title.as_ref());
+            let title = new_titles[i]
+                .or(titles[i].as_deref())
+                .or(track.title.as_deref());
             Some(LyricsQuery {
                 file: track.file_name.clone(),
                 artist: album_artist.clone().or_else(|| track.artist.clone())?,
-                title: title.unwrap_or(&cleaned_names[i]).clone(),
+                title: title.unwrap_or(&cleaned_names[i]).to_owned(),
                 album: common_album.clone().or_else(|| track.album.clone()),
             })
         })
@@ -457,14 +531,15 @@ pub fn check_folder(
         .zip(&names)
         .map(|(t, name)| full_name(&t.prefix, name, t))
         .collect();
-    let mut new_numbers = vec![None; tracks.len()];
-    if let Some((fix, numbering)) = check_numbers(
-        &tracks,
-        &names,
-        &target_names,
-        decisions.numbering,
+    let mut new_numbers = typed_numbers.clone();
+    let order = NumberOptions {
+        decided: decisions.numbering,
         uniform_names,
-    ) {
+        order_by_time: *order_by_time,
+    };
+    if let Some((fix, numbering)) =
+        check_numbers(&tracks, &names, &target_names, &typed_numbers, &order)
+    {
         if let Some(numbering) = numbering.filter(|_| is_enabled(FixKind::Numbers)) {
             target_names = numbering.file_names;
             new_numbers = numbering.numbers.into_iter().map(Some).collect();
@@ -500,15 +575,16 @@ pub fn check_folder(
         fixes.extend(genres_fix(&tracks, genres, &gets_genres));
     }
 
-    let needs_volume = needs_volume(
-        tracks.iter().map(|t| (t.album_gain, t.track_gain)),
-        track_gain,
-    );
-    // Files with broken tags were measured as well, as they belong to the album
+    let needs_volume = is_offered(FixKind::Volume)
+        && needs_volume(
+            tracks.iter().map(|t| (t.album_gain, t.track_gain)),
+            track_gain,
+        );
+    // The other files were measured as well, as they belong to the album
     let all_files: Vec<&str> = tracks
         .iter()
         .map(|t| t.file_name.as_str())
-        .chain(unreadable.iter().map(String::as_str))
+        .chain(others.iter().map(String::as_str))
         .collect();
     let (new_gain, volume_problem) = match &decisions.measured_gain {
         Some(measured) if needs_volume => match measured.is_current(dir, &all_files) {
@@ -557,6 +633,7 @@ pub fn check_folder(
         fixes.push(fix);
     }
 
+    fixes.retain(|f| is_offered(f.kind));
     for fix in &mut fixes {
         let is_kept = fix.cover.as_ref().is_some_and(|c| c.is_kept);
         // A cover that was only offered, while the tracks keep the one they share
@@ -565,7 +642,7 @@ pub fn check_folder(
     }
 
     let different = |new: &Option<String>, old: &Option<String>| new.clone().filter(|_| new != old);
-    let repairs = tracks
+    let repairs: Vec<TrackRepair> = tracks
         .iter()
         .enumerate()
         .map(|(i, track)| TrackRepair {
@@ -586,7 +663,10 @@ pub fn check_folder(
             tags: TagChanges {
                 artist: different(&new_artist, &track.artist),
                 album: different(&new_album, &track.album),
-                title: titles[i].clone().filter(|_| is_enabled(FixKind::Titles)),
+                title: match new_titles[i] {
+                    Some(typed) => different(&Some(typed.to_owned()), &track.title),
+                    None => titles[i].clone().filter(|_| is_enabled(FixKind::Titles)),
+                },
                 number: new_numbers[i].filter(|_| new_numbers[i] != track.tag_number),
                 cover: None,
                 lyrics: None,
@@ -607,20 +687,46 @@ pub fn check_folder(
         })
         .collect();
 
+    let mut songs: Vec<Song> = repairs
+        .iter()
+        .zip(&tracks)
+        .map(|(repair, track)| Song {
+            file: track.file_name.clone(),
+            target_name: repair.target_name.clone(),
+            title: repair.tags.title.clone().or_else(|| track.title.clone()),
+            number: repair.tags.number.or(track.tag_number),
+            lyrics: repair.lyrics.as_ref().map_or(track.lyrics, |l| l.state),
+            left_out: false,
+        })
+        .chain(left_out.iter().map(|track| Song {
+            file: track.file_name.clone(),
+            target_name: track.file_name.clone(),
+            title: track.title.clone(),
+            number: track.tag_number,
+            lyrics: track.lyrics,
+            left_out: true,
+        }))
+        .collect();
+    songs.sort_by(|a, b| a.file.cmp(&b.file));
+
     Ok(FolderRepair {
         report: FolderReport {
             kind,
-            track_count: tracks.len() + unreadable.len(),
+            track_count: songs.len() + unreadable.len(),
             is_album_missing,
             cover_query,
             cover_search,
+            artist: album_artist.clone(),
+            album: common_album.clone(),
             lyrics_queries,
             needs_volume: needs_volume && !tracks.is_empty(),
             volume_problem,
             unreadable,
             fixes,
+            songs,
         },
         tracks: repairs,
+        left_out: left_out.into_iter().map(|t| t.file_name).collect(),
         cover: new_cover,
         target_folder: new_folder
             .map(|(_, new)| new)
@@ -853,7 +959,15 @@ fn cover_fix(
     Some(fix)
 }
 
-/// `None` if all the tracks of the album have the same value.
+/// The value that all songs have.
+fn shared_value(values: &[Option<&str>]) -> Option<String> {
+    let first = *values.first()?;
+    first
+        .filter(|_| values.iter().all(|v| *v == first))
+        .map(str::to_owned)
+}
+
+/// `None` if all the tracks of the album have the same value, and the user wants no other one.
 fn check_tag(
     kind: FixKind,
     tracks: &[Track],
@@ -873,7 +987,19 @@ fn check_tag(
     let missing = values.iter().filter(|v| v.is_none()).count();
 
     let mut fix = match common_value(values.iter().flatten().map(|v| v.to_string()), tag) {
-        Ok(Some(_)) if missing == 0 => return None,
+        Ok(Some(value)) if missing == 0 => {
+            let decided = decided.filter(|d| values.iter().any(|v| *v != Some(d)))?;
+            let mut fix = new_fix(
+                kind,
+                match tag {
+                    NameTag::Artist => msg!("backend.fix.artistTyped"),
+                    NameTag::Album => msg!("backend.fix.albumTyped"),
+                },
+            );
+            fix.names = vec![value];
+            fix.chosen_name = Some(decided);
+            fix
+        }
         Ok(Some(value)) => {
             let mut fix = new_fix(
                 kind,
@@ -882,7 +1008,7 @@ fn check_tag(
                     NameTag::Album => msg!("backend.fix.albumMissing", count = missing),
                 },
             );
-            fix.chosen_name = Some(value);
+            fix.chosen_name = decided.or(Some(value));
             fix
         }
         Ok(None) => {
@@ -1012,44 +1138,62 @@ fn order_by<T: Ord>(count: usize, key: impl Fn(usize) -> T) -> Vec<usize> {
     order
 }
 
-/// `names` are the file names without number and extension, `current` the complete ones.
-/// Modification times are not used, as they say nothing about the order in an old library.
+struct NumberOptions {
+    decided: Option<NumberSource>,
+    uniform_names: bool,
+    order_by_time: bool,
+}
+
+/// `names` are the file names without number and extension, `current` the complete ones, and
+/// `typed` are the numbers from the user. Songs without any numbers are left alone, unless the
+/// time they were saved gives their order.
 fn check_numbers(
     tracks: &[Track],
     names: &[String],
     current: &[String],
-    decided: Option<NumberSource>,
-    uniform_names: bool,
+    typed: &[Option<TrackNumber>],
+    options: &NumberOptions,
 ) -> Option<(Fix, Option<Numbering>)> {
     let count = tracks.len();
     if count == 0 || count > TrackNumber::MAX as usize {
         return None;
     }
+    let is_typed = typed.iter().any(Option::is_some);
     let from_tags = complete(tracks.iter().map(|t| t.tag_number));
     let from_names = complete(tracks.iter().map(|t| t.file_number));
+    // Typing in what is missing is enough
+    let all_typed: Option<Vec<TrackNumber>> = tracks
+        .iter()
+        .zip(typed)
+        .map(|(t, typed)| typed.or(t.tag_number.filter(|&n| n > 0)))
+        .collect();
 
     let mut problem = None;
     // Replaced by `problem` once that is known
     let mut fix = new_fix(FixKind::Numbers, msg!("backend.fix.wrongOrder"));
+    let decided = options.decided.filter(|d| *d != NumberSource::Modified);
     let source = match (&from_tags, &from_names) {
         (Some(tags), Some(names)) if tags != names => {
             problem = Some(msg!("backend.fix.numbersDisagree"));
             fix.can_choose = true;
             fix.number_sources = vec![NumberSource::Tags, NumberSource::FileNames];
-            decided.filter(|d| fix.number_sources.contains(d))
+            decided.or((options.order_by_time || is_typed).then_some(NumberSource::Tags))
         }
         (Some(_), _) => Some(NumberSource::Tags),
         (None, Some(_)) => {
             problem = Some(msg!("backend.fix.numbersIncomplete"));
             Some(NumberSource::FileNames)
         }
-        (None, None) => {
-            problem = Some(msg!("backend.fix.noNumbers"));
-            fix.can_choose = true;
-            fix.number_sources = vec![NumberSource::Alphabetical];
-            decided.filter(|d| fix.number_sources.contains(d))
+        (None, None) if options.order_by_time => {
+            problem = Some(msg!("backend.fix.numbersFromTime"));
+            Some(NumberSource::Modified)
         }
+        (None, None) if is_typed && all_typed.is_some() => Some(NumberSource::Tags),
+        (None, None) => return None,
     };
+    if is_typed {
+        problem = Some(msg!("backend.fix.numbersTyped"));
+    }
     fix.chosen_number_source = source;
     let has_problem = problem.is_some();
     if let Some(problem) = problem {
@@ -1060,23 +1204,26 @@ fn check_numbers(
         return Some((fix, None));
     };
 
-    let numbers = match source {
-        NumberSource::Tags => from_tags?,
+    let mut numbers = match source {
+        NumberSource::Tags => from_tags.or(all_typed)?,
         NumberSource::FileNames => from_names.clone()?,
-        NumberSource::Alphabetical => {
+        NumberSource::Modified => {
             let mut numbers = vec![0; count];
-            let order = order_by(count, |i| (current[i].to_lowercase(), i));
+            let order = order_by(count, |i| (tracks[i].modified, i));
             for (position, i) in order.into_iter().enumerate() {
                 numbers[i] = position as TrackNumber + 1;
             }
             numbers
         }
     };
+    for (number, typed) in numbers.iter_mut().zip(typed) {
+        *number = typed.unwrap_or(*number);
+    }
 
     // Players that ignore the tags sort by name, where "10." comes before "2."
     let is_sorted = order_by(count, |i| current[i].clone()) == order_by(count, |i| numbers[i]);
     let names_disagree = from_names.is_some_and(|n| n != numbers);
-    let file_names: Vec<String> = if is_sorted && !names_disagree && !uniform_names {
+    let file_names: Vec<String> = if is_sorted && !names_disagree && !options.uniform_names {
         current.to_vec()
     } else {
         (0..count)
@@ -1754,14 +1901,8 @@ mod tests {
             &[("a.mp3", "A", "B", "a", 0), ("b.mp3", "A", "B", "b", 0)],
         );
         let repair = check_uniform(&dir, &RepairDecisions::default());
-        assert!(repair.report.fixes[0].needs_choice);
+        assert!(repair.report.fixes.is_empty(), "{:?}", repair.report.fixes);
         assert_eq!(targets(&repair), ["a.mp3", "b.mp3"]);
-        let decisions = RepairDecisions {
-            numbering: Some(NumberSource::Alphabetical),
-            ..Default::default()
-        };
-        let repair = check_uniform(&dir, &decisions);
-        assert_eq!(targets(&repair), ["T001-a.mp3", "T002-b.mp3"]);
     }
 
     #[test]
@@ -1783,18 +1924,147 @@ mod tests {
         let repair = check(&dir, &decisions);
         assert_eq!(targets(&repair), ["T002-X.mp3", "T001-Y.mp3"]);
 
+        // New songs are copied without a question, but it can still be changed
+        let options = CheckOptions {
+            order_by_time: true,
+            ..options()
+        };
+        let check_new = |decisions: &RepairDecisions| {
+            check_folder(&dir.0.join("Folder"), decisions, &options).unwrap()
+        };
+        let repair = check_new(&RepairDecisions::default());
+        assert!(repair.report.fixes[0].can_choose && repair.report.fixes[0].enabled);
+        assert_eq!(targets(&repair), ["T002-X.mp3", "T001-Y.mp3"]);
+        let repair = check_new(&RepairDecisions {
+            numbering: Some(NumberSource::FileNames),
+            ..Default::default()
+        });
+        assert_eq!(targets(&repair), ["T001-X.mp3", "T002-Y.mp3"]);
+        assert_eq!(repair.tracks[0].tags.number, Some(1));
+    }
+
+    #[test]
+    fn songs_without_numbers_are_ordered_by_time_only_when_they_are_new() {
+        use std::time::Duration;
         let dir = folder(
-            "repair-numbers-none",
-            &[("b.mp3", "A", "B", "b", 0), ("a.mp3", "A", "B", "a", 0)],
+            "repair-numbers-time",
+            &[
+                ("a.mp3", "A", "B", "a", 0),
+                ("b.mp3", "A", "B", "b", 7),
+                ("c.mp3", "A", "B", "c", 0),
+            ],
         );
-        assert!(check(&dir, &RepairDecisions::default()).report.fixes[0].needs_choice);
-        let decisions = RepairDecisions {
-            numbering: Some(NumberSource::Alphabetical),
+        for (file, seconds) in [("a.mp3", 300), ("b.mp3", 100), ("c.mp3", 200)] {
+            let path = dir.0.join("Folder").join(file);
+            let file = fs::File::options().write(true).open(path).unwrap();
+            let time = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
+            file.set_modified(time).unwrap();
+        }
+        let repair = check(&dir, &RepairDecisions::default());
+        assert!(repair.report.fixes.is_empty(), "{:?}", repair.report.fixes);
+
+        let options = CheckOptions {
+            order_by_time: true,
+            uniform_names: true,
+            ..options()
+        };
+        let mut decisions = RepairDecisions::default();
+        let path = dir.0.join("Folder");
+        let repair = check_folder(&path, &decisions, &options).unwrap();
+        assert_eq!(kinds(&repair), [FixKind::Numbers]);
+        assert!(repair.report.fixes[0].enabled);
+        assert_eq!(targets(&repair), ["T003-a.mp3", "T001-b.mp3", "T002-c.mp3"]);
+
+        // Without the first one, the others move up
+        let left_out = TrackEdit {
+            left_out: true,
             ..Default::default()
         };
+        decisions.tracks.insert("b.mp3".to_owned(), left_out);
+        let repair = check_folder(&path, &decisions, &options).unwrap();
+        assert_eq!(targets(&repair), ["T002-a.mp3", "T001-c.mp3"]);
+        assert_eq!(repair.left_out, ["b.mp3"]);
+        assert_eq!(repair.report.track_count, 3);
+        let songs: Vec<bool> = repair.report.songs.iter().map(|s| s.left_out).collect();
+        assert_eq!(songs, [false, true, false]);
+    }
+
+    #[test]
+    fn what_the_user_typed_wins() {
+        let dir = folder(
+            "repair-typed",
+            &[
+                ("01. X (HD).mp3", "A", "B", "X (HD)", 1),
+                ("02. Y.mp3", "A", "B", "Y", 2),
+            ],
+        );
+        let edit = |title: Option<&str>, number| TrackEdit {
+            title: title.map(str::to_owned),
+            number,
+            left_out: false,
+        };
+        let mut decisions = RepairDecisions {
+            artist: Some(" Other ".to_owned()),
+            ..Default::default()
+        };
+        // Would be removed as noise, if it wasn't typed in
+        let keep = edit(Some("X (HD)"), None);
+        decisions.tracks.insert("01. X (HD).mp3".to_owned(), keep);
+        let new = edit(Some("New"), Some(5));
+        decisions.tracks.insert("02. Y.mp3".to_owned(), new);
         let repair = check(&dir, &decisions);
-        assert_eq!(targets(&repair), ["a.mp3", "b.mp3"]);
-        assert_eq!(repair.tracks[1].tags.number, Some(2));
+        let expected = [FixKind::Artist, FixKind::FileNames, FixKind::Numbers];
+        assert_eq!(kinds(&repair), expected);
+        assert_eq!(targets(&repair), ["T001-X.mp3", "T005-Y.mp3"]);
+        let tags: Vec<&TagChanges> = repair.tracks.iter().map(|t| &t.tags).collect();
+        assert_eq!((tags[0].title.as_deref(), tags[0].number), (None, None));
+        assert_eq!(tags[1].title.as_deref(), Some("New"));
+        assert_eq!(tags[1].number, Some(5));
+        assert!(tags.iter().all(|t| t.artist.as_deref() == Some("Other")));
+        assert_eq!(repair.report.songs[1].title.as_deref(), Some("New"));
+
+        // The same as before is not a change
+        let same = RepairDecisions {
+            artist: Some("A".to_owned()),
+            ..Default::default()
+        };
+        assert!(!kinds(&check(&dir, &same)).contains(&FixKind::Artist));
+    }
+
+    #[test]
+    fn problems_that_are_switched_off_are_not_reported() {
+        use crate::backend::cover::test_image;
+        let dir = folder(
+            "repair-disabled",
+            &[
+                ("01. X (HD).mp3", "A", "", "X (HD)", 1),
+                ("02. Y.mp3", "A", "", "Y", 2),
+                ("03. Z.mp3", "C", "", "Z", 3),
+            ],
+        );
+        fs::write(dir.0.join("Folder/cover.jpg"), test_image(1)).unwrap();
+        let all = [
+            FixKind::Artist,
+            FixKind::Album,
+            FixKind::Cover,
+            FixKind::Titles,
+            FixKind::FileNames,
+        ];
+        assert_eq!(kinds(&check(&dir, &RepairDecisions::default())), all);
+        let options = CheckOptions {
+            disabled: all.to_vec(),
+            ..options()
+        };
+        let path = dir.0.join("Folder");
+        let repair = check_folder(&path, &RepairDecisions::default(), &options).unwrap();
+        assert!(repair.report.fixes.is_empty(), "{:?}", repair.report.fixes);
+        assert!(!repair.report.is_album_missing && repair.cover.is_none());
+        assert!(
+            repair
+                .tracks
+                .iter()
+                .all(|t| t.tags.is_empty() && !t.gets_cover)
+        );
     }
 
     #[test]

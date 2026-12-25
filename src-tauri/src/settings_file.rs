@@ -1,7 +1,7 @@
 //! Settings in a file that can be moved to another computer, unlike the config file, which has
 //! folders of this one. Every part can be missing, and is left as it is when importing then.
 
-use music_varnisher::backend::tag_rules::{TagRule, TagRules};
+use music_varnisher::backend::tag_rules::{TagRule, TagRules, check_rule};
 use music_varnisher::message::{Message, raw};
 use music_varnisher::msg;
 use music_varnisher::paths::write_atomically;
@@ -17,7 +17,8 @@ const MAX_GENRE_VOTES: i32 = 100;
 pub struct SettingsFile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub library_settings: Option<LibrarySettings>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// From older versions, which had a second page. Only read.
+    #[serde(skip_serializing)]
     pub repair_settings: Option<RepairSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<SharedSettings>,
@@ -32,13 +33,9 @@ pub struct LibrarySettings {
     pub actions: Option<BTreeMap<String, bool>>,
 }
 
-/// The options of the Repair page
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RepairSettings {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub uniform_names: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub artist_album_folders: Option<bool>,
 }
 
@@ -58,10 +55,14 @@ impl SettingsFile {
     fn is_empty(&self) -> bool {
         let library = self.library_settings.clone().unwrap_or_default();
         let has_actions = library.actions.is_some_and(|a| !a.is_empty());
-        !has_actions
-            && self.repair_settings.clone().unwrap_or_default() == RepairSettings::default()
-            && self.settings.clone().unwrap_or_default() == SharedSettings::default()
+        !has_actions && self.settings.clone().unwrap_or_default() == SharedSettings::default()
     }
+}
+
+/// Checks a rule of the user, before it is saved.
+#[tauri::command]
+pub fn check_tag_rule(rule: TagRule) -> Result<(), Message> {
+    check_rule(&rule)
 }
 
 #[tauri::command]
@@ -90,6 +91,14 @@ fn read(path: &Path) -> Result<SettingsFile, Message> {
                 reason = raw(e)
             )
         })?;
+    let old = file.repair_settings.take().unwrap_or_default();
+    if let Some(is_on) = old.artist_album_folders {
+        let library = file.library_settings.get_or_insert_default();
+        let actions = library.actions.get_or_insert_default();
+        actions
+            .entry("artist_album_folders".to_owned())
+            .or_insert(is_on);
+    }
     if file.is_empty() {
         return Err(msg!("backend.error.noSettings", path = path));
     }
@@ -139,10 +148,7 @@ mod tests {
             library_settings: Some(LibrarySettings {
                 actions: Some([("track_sorting".to_owned(), false)].into()),
             }),
-            repair_settings: Some(RepairSettings {
-                uniform_names: Some(true),
-                artist_album_folders: Some(false),
-            }),
+            repair_settings: None,
             settings: Some(SharedSettings {
                 noise_words: Some(vec!["karaoke".to_owned()]),
                 tag_rules: Some(vec![TagRule {
@@ -154,9 +160,10 @@ mod tests {
         };
         export_settings(path.clone(), settings.clone()).unwrap();
         let text = fs::read_to_string(&path).unwrap();
-        for part in ["librarySettings", "repairSettings", "settings"] {
+        for part in ["librarySettings", "settings"] {
             assert!(text.contains(&format!("\"{part}\": {{")), "{text}");
         }
+        assert!(!text.contains("repairSettings"));
         assert_eq!(read(&path).unwrap(), settings);
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -181,9 +188,31 @@ mod tests {
     }
 
     #[test]
+    fn files_of_the_version_with_a_repair_page_are_read() {
+        for (library, expected) in [
+            ("", true),
+            (
+                r#""librarySettings":{"actions":{"artist_album_folders":false}},"#,
+                false,
+            ),
+        ] {
+            let text = format!(
+                r#"{{{library}"repairSettings":{{"uniformNames":true,"artistAlbumFolders":true}}}}"#
+            );
+            let file = read_text("import-old", &text).unwrap();
+            let actions = file.library_settings.unwrap().actions.unwrap();
+            assert_eq!(actions["artist_album_folders"], expected);
+        }
+    }
+
+    #[test]
     fn files_that_are_wrong_are_refused() {
         for (text, id) in [
             ("no json", "invalidSettings"),
+            (
+                r#"{"repairSettings": {"uniformNames": true}}"#,
+                "noSettings",
+            ),
             (r#"{"settings": {"noiseWords": "hd"}}"#, "invalidSettings"),
             (
                 r#"{"settings": {}, "librarySettings": {"actions": {}}}"#,

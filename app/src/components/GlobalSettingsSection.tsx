@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import { translate, type Text } from "../i18n/message.ts";
 import type { GlobalSettings } from "../types/musicVarnisher.ts";
 import { CopyablePath } from "./CopyablePath";
 import { InfoButton } from "./InfoButton";
@@ -12,10 +11,8 @@ export interface GlobalSettingsSectionProps {
   configPath: string | null;
   albumCacheFile: string;
   officialVideosFile: string;
-  highlightDestination?: boolean;
-  globalPrompt?: Text | null;
+  disabled?: boolean;
   onTogglePlugin: (pluginName: string) => void;
-  onPickDestination: () => void;
 }
 
 export function GlobalSettingsSection({
@@ -23,10 +20,8 @@ export function GlobalSettingsSection({
   configPath,
   albumCacheFile,
   officialVideosFile,
-  highlightDestination = false,
-  globalPrompt = null,
+  disabled = false,
   onTogglePlugin,
-  onPickDestination,
 }: GlobalSettingsSectionProps) {
   const { t } = useTranslation();
   const [isConfigInfoOpen, setIsConfigInfoOpen] = useState<boolean>(false);
@@ -77,13 +72,7 @@ export function GlobalSettingsSection({
         />
       </Modal>
 
-      {globalPrompt && (
-        <div role="status">
-          <p>{translate(t, globalPrompt)}</p>
-        </div>
-      )}
-
-      <div className={styles.settingsGroup}>
+      <fieldset className={styles.settingsGroup} disabled={disabled}>
         <div className={styles.subGroup}>
           <h3 className={styles.subHeading}>{t("options.actions")}</h3>
 
@@ -228,24 +217,7 @@ export function GlobalSettingsSection({
           </div>
         </div>
 
-        <div className={styles.otherSettingsBlock}>
-          <h3 className={styles.otherSettingsHeading}>{t("options.other")}</h3>
-
-          <div
-            className={styles.fieldRow}
-            data-highlight-destination={highlightDestination ? "true" : "false"}
-          >
-            <button
-              type="button"
-              className={styles.selectFolderBtn}
-              onClick={onPickDestination}
-            >
-              {t("library.selectDestination")}
-            </button>
-            <span>{global.destinationFolder}</span>
-          </div>
-        </div>
-      </div>
+      </fieldset>
     </section>
   );
 }

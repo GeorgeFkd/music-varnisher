@@ -1,4 +1,3 @@
-pub mod commands;
 pub mod config;
 pub mod covers;
 pub mod lookup;
@@ -22,11 +21,7 @@ pub fn run() {
         })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
-            commands::scan_music_folder,
-            commands::calculate_plan,
-            commands::remove_artist_from_tracks,
-            commands::check_tag_rule,
-            commands::execute_plan,
+            settings_file::check_tag_rule,
             lookup::look_up_album,
             lookup::look_up_cover,
             lookup::look_up_genres,
@@ -37,7 +32,7 @@ pub fn run() {
             covers::inspect_image,
             repair::check_library,
             repair::check_library_folder,
-            repair::create_repaired_copy,
+            repair::copy_to_destination,
             repair::repair_in_place,
             config::load_config,
             config::save_config,

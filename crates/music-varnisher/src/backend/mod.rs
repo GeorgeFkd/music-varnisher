@@ -11,7 +11,6 @@ pub mod loudness;
 pub mod lrclib;
 pub mod lyrics;
 pub mod lyrics_lookup;
-pub mod scanner;
 pub mod tag_rules;
 pub mod musicbrainz;
 pub mod video_list;

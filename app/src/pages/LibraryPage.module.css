@@ -1,25 +1,133 @@
-.folderRow {
-  display: flex;
+.folders {
+  display: grid;
+  grid-template-columns: max-content 1fr max-content;
   align-items: center;
   gap: 0.65rem;
 }
 
-.folderPath {
+.path {
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.selectFolderBtn {
+.modes {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.option {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.92rem;
+}
+
+.destination {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding-left: 1.5rem;
+}
+
+.optionNote {
+  color: #52525b;
+  font-size: 0.85rem;
+}
+
+.results {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.overview {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.92rem;
+}
+
+.showAll {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+/* Stays visible while the folders scroll behind it */
+.footer {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-top: auto;
+  padding: 0.75rem 0 1rem;
+  border-top: 1px solid #e4e4e7;
+  background-color: #ffffff;
+}
+
+.result {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  max-height: 12rem;
+  padding: 0.7rem 0.9rem;
+  overflow: auto;
+  border: 1px solid #bbf7d0;
+  border-radius: 6px;
+  background-color: #f0fdf4;
+  color: #166534;
+  font-size: 0.88rem;
+  overflow-wrap: anywhere;
+}
+
+.stopped {
+  border-color: #fecaca;
+  background-color: #fef2f2;
+  color: #991b1b;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.75rem;
+}
+
+.plan {
+  flex: 1;
+  color: #52525b;
+  font-size: 0.88rem;
+}
+
+.btn,
+.primaryBtn {
   padding: 0.55rem 1rem;
-  font-size: 0.95rem;
-  font-weight: 600;
   border: 1.5px solid #27272a;
   border-radius: 6px;
   background-color: #ffffff;
   color: #18181b;
+  font-size: 0.95rem;
+  font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
 }
 
-.selectFolderBtn:hover {
+.btn:hover:not(:disabled) {
   background-color: #f4f4f5;
+}
+
+.primaryBtn {
+  background-color: #18181b;
+  color: #ffffff;
+}
+
+.btn:disabled,
+.primaryBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
