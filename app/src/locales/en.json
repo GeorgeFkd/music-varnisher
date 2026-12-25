@@ -183,6 +183,24 @@
       "patternLabel": "Regular expression of the new rule",
       "add": "Add rule",
       "duplicate": "This rule is already there."
+    },
+    "transfer": {
+      "title": "Export and import",
+      "description": "Saves the noise words, the rules for unwanted tags, the votes for genres and the options of the Library and Repair pages to a JSON file, for another computer or as a backup. Folders, the location of the cache and the language are not included. A file with only some of the settings can be imported as well.",
+      "export": "Export settings",
+      "import": "Import settings",
+      "exported": "Saved to {{path}}",
+      "imported": "The settings were imported.",
+      "confirmTitle": "Import these settings?",
+      "confirmText": "They replace your current ones. Settings that are not in the file stay as they are. The file contains:",
+      "confirm": "Import",
+      "library": "Actions of the Library page",
+      "repair": "Options of the Repair page",
+      "words_one": "{{count}} noise word",
+      "words_other": "{{count}} noise words",
+      "rules_one": "{{count}} rule for unwanted tags",
+      "rules_other": "{{count}} rules for unwanted tags",
+      "votes": "Votes needed for genres: {{votes}}"
     }
   },
   "repair": {
@@ -354,6 +372,8 @@
       "invalidLibrary": "Invalid library folder: “{{path}}”",
       "invalidCopyFolder": "Invalid folder for the copy: “{{path}}”",
       "invalidGenres": "Invalid genres: {{genres}}",
+      "invalidSettings": "“{{path}}” is not a valid settings file: {{reason}}",
+      "noSettings": "There are no settings of Music Varnisher in “{{path}}”.",
       "folderGone": "“{{folder}}” is gone, check the library again.",
       "cover": "The cover for “{{folder}}” can't be used: {{reason}}",
       "lyrics": "The lyrics for “{{file}}” can't be used: {{reason}}",

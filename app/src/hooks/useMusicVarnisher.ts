@@ -25,6 +25,7 @@ import type {
   Plan,
   PlannedSubfolder,
   PlannedTrack,
+  SettingsFile,
   TagRule,
 } from "../types/musicVarnisher.ts";
 
@@ -394,6 +395,42 @@ export function useMusicVarnisher() {
 
   function setGenreMinVotes(genreMinVotes: number) {
     setGlobal((prev) => ({ ...prev, genreMinVotes }));
+  }
+
+  /** For another computer, so without folders and other things that only fit this one. */
+  const settingsToExport: SettingsFile = {
+    librarySettings: {
+      actions: Object.fromEntries(
+        global.plugins.map(({ name, enabled }) => [name, enabled])
+      ),
+    },
+    repairSettings: {
+      uniformNames: repairUniformNames,
+      artistAlbumFolders: repairArtistAlbumFolders,
+    },
+    settings: {
+      noiseWords: global.noiseWords,
+      tagRules: global.tagRules,
+      genreMinVotes: global.genreMinVotes,
+    },
+  };
+
+  /** Replaces the settings that are in the file, the others stay as they are. */
+  function importSettings(file: SettingsFile) {
+    const actions = file.librarySettings?.actions ?? {};
+    const { uniformNames, artistAlbumFolders } = file.repairSettings ?? {};
+    setGlobal((prev) => ({
+      ...prev,
+      ...file.settings,
+      plugins: prev.plugins.map((p) => ({
+        ...p,
+        enabled: actions[p.name] ?? p.enabled,
+      })),
+    }));
+    if (uniformNames !== undefined) setRepairUniformNames(uniformNames);
+    if (artistAlbumFolders !== undefined) {
+      setRepairArtistAlbumFolders(artistAlbumFolders);
+    }
   }
 
   function toggleGlobalPlugin(pluginName: string) {
@@ -848,6 +885,8 @@ export function useMusicVarnisher() {
     setNoiseWords,
     setTagRules,
     setGenreMinVotes,
+    settingsToExport,
+    importSettings,
     setSubfolderOverrideField,
     setSubfolderDestinationOverride,
     setSubfolderCover,

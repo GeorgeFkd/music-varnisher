@@ -134,7 +134,7 @@ export function RepairPage({ mv }: RepairPageProps) {
       <label className={styles.option}>
         <input
           type="checkbox"
-          checked={mv.repairUniformNames}
+          checked={check?.settings.uniformNames ?? mv.repairUniformNames}
           disabled={isBusy}
           onChange={(e) => repair.setUniformNames(e.target.checked)}
         />
@@ -146,7 +146,9 @@ export function RepairPage({ mv }: RepairPageProps) {
       <label className={styles.option}>
         <input
           type="checkbox"
-          checked={mv.repairArtistAlbumFolders}
+          checked={
+            check?.settings.artistAlbumFolders ?? mv.repairArtistAlbumFolders
+          }
           disabled={isBusy}
           onChange={(e) => repair.setArtistAlbumFolders(e.target.checked)}
         />

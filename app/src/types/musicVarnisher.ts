@@ -57,6 +57,23 @@ export interface AppConfig {
   global: GlobalSettings;
 }
 
+/** Exported settings. Parts that are missing stay as they are when importing. */
+export interface SettingsFile {
+  librarySettings?: {
+    /** Whether each action is enabled, by the name of its plugin */
+    actions?: Record<string, boolean>;
+  };
+  repairSettings?: {
+    uniformNames?: boolean;
+    artistAlbumFolders?: boolean;
+  };
+  settings?: {
+    noiseWords?: string[];
+    tagRules?: TagRule[];
+    genreMinVotes?: number;
+  };
+}
+
 export interface LoadedConfig {
   path: string;
   config: AppConfig | null;

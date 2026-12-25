@@ -4,6 +4,7 @@ import { ErrorMessage } from "../components/ErrorMessage";
 import { GenreVotesSetting } from "../components/GenreVotesSetting";
 import { LanguageSetting } from "../components/LanguageSetting";
 import { TagRulesSetting } from "../components/TagRulesSetting";
+import { TransferSetting } from "../components/TransferSetting";
 import { WordListSetting } from "../components/WordListSetting";
 
 export interface SettingsPageProps {
@@ -37,6 +38,11 @@ export function SettingsPage({ mv }: SettingsPageProps) {
       <GenreVotesSetting
         minVotes={mv.global.genreMinVotes}
         onChange={mv.setGenreMinVotes}
+      />
+
+      <TransferSetting
+        settings={mv.settingsToExport}
+        onImport={mv.importSettings}
       />
     </>
   );

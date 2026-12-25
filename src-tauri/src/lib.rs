@@ -3,6 +3,7 @@ pub mod config;
 pub mod covers;
 pub mod lookup;
 pub mod repair;
+mod settings_file;
 pub mod types;
 pub mod volume;
 
@@ -39,7 +40,9 @@ pub fn run() {
             repair::create_repaired_copy,
             repair::repair_in_place,
             config::load_config,
-            config::save_config
+            config::save_config,
+            settings_file::export_settings,
+            settings_file::read_settings_file
         ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");

@@ -22,6 +22,7 @@ import type {
   PlannedTrack,
   RepairDecisions,
   RepairResult,
+  SettingsFile,
   TagRule,
   GenreLookup,
 } from "../types/musicVarnisher.ts";
@@ -37,6 +38,18 @@ export function loadConfig(): Promise<LoadedConfig> {
 
 export function saveConfig(config: AppConfig): Promise<void> {
   return invoke<void>("save_config", { config });
+}
+
+export function exportSettings(
+  path: string,
+  settings: SettingsFile
+): Promise<void> {
+  return invoke<void>("export_settings", { path, settings });
+}
+
+/** Reads and checks a file with exported settings, without applying it. */
+export function readSettingsFile(path: string): Promise<SettingsFile> {
+  return invoke<SettingsFile>("read_settings_file", { path });
 }
 
 export function scanMusicFolder(folderPath: string): Promise<FolderScan> {
