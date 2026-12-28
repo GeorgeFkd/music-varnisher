@@ -391,3 +391,14 @@ pub struct Replaced {
     /// Things that didn't work, although the song was replaced
     pub notes: Vec<Message>,
 }
+
+/// What another search for the lyrics of a song has changed
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchAnswer {
+    Timed,
+    Plain,
+    Instrumental,
+    /// Or nothing better than what the song has
+    NotFound,
+}

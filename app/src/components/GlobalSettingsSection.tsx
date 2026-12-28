@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { Trans, useTranslation } from "react-i18next";
+import { useTranslation } from "react-i18next";
 import type { GlobalSettings } from "../types/musicVarnisher.ts";
-import { CopyablePath } from "./CopyablePath";
 import { InfoButton } from "./InfoButton";
 import { Modal } from "./Modal";
+import { SavedFiles } from "./SavedFiles";
 import styles from "./GlobalSettingsSection.module.css";
 
 export interface GlobalSettingsSectionProps {
@@ -47,28 +47,10 @@ export function GlobalSettingsSection({
         isOpen={isConfigInfoOpen}
         onClose={() => setIsConfigInfoOpen(false)}
       >
-        <p>
-          {t("options.savedIntro")}
-        </p>
-        <CopyablePath path={configPath} copyLabel={t("options.copySettingsPath")} />
-        <p className={styles.modalNote}>
-          <Trans
-            t={t}
-            i18nKey="options.cacheNote"
-            components={{ em: <em /> }}
-          />
-        </p>
-        <CopyablePath path={albumCacheFile} copyLabel={t("options.copyCachePath")} />
-        <p className={styles.modalNote}>
-          <Trans
-            t={t}
-            i18nKey="options.videosNote"
-            components={{ em: <em /> }}
-          />
-        </p>
-        <CopyablePath
-          path={officialVideosFile}
-          copyLabel={t("options.copyVideosPath")}
+        <SavedFiles
+          configPath={configPath}
+          albumCacheFile={albumCacheFile}
+          officialVideosFile={officialVideosFile}
         />
       </Modal>
 

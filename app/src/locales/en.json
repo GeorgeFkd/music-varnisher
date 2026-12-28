@@ -181,6 +181,15 @@
       "replacing": "Replacing…",
       "cancel": "Cancel",
       "done": "{{name}} was replaced. The video version is now at {{path}}"
+    },
+    "search": {
+      "start": "Search online",
+      "hint": "Asks LRCLIB again (sends artist, title, album and length of the songs), and writes the lyrics it finds to the songs",
+      "progress": "Searching for lyrics: {{done}} of {{total}}",
+      "result": "With times: {{timed}} · plain: {{plain}} · instrumental: {{instrumental}} · nothing new: {{notFound}}",
+      "notFoundAt": "Nothing found on {{time}}",
+      "stop": "Stop",
+      "close": "Close"
     }
   },
   "ignore": {
@@ -199,7 +208,7 @@
     "savedTitle": "Saved settings",
     "savedIntro": "The global settings, the noise words and the folders you selected are remembered in this file:",
     "cacheNote": "Albums that were looked up online are remembered here. The location can be changed in the file above (<em>albumCacheFile</em>), and the cache can be deleted at any time:",
-    "videosNote": "Tracks that were official videos before their names were cleaned are listed here, in case you want to replace them with the audio version (<em>officialVideosFile</em>):",
+    "videosNote": "Tracks that were official videos before their names were cleaned are listed here. You can replace them with the audio version on the Repair page (<em>officialVideosFile</em>):",
     "copySettingsPath": "Copy the path of the settings file",
     "copyCachePath": "Copy the path of the album cache",
     "copyVideosPath": "Copy the path of the list of official videos",

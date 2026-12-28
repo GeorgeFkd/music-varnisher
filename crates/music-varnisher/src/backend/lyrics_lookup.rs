@@ -126,6 +126,24 @@ pub fn find_lyrics_cached(
     cache_dir: &Path,
     query: &SongQuery,
 ) -> Result<LyricsAnswer, LookupError> {
+    find(catalog, cache_dir, query, false)
+}
+
+/// Asks again, unless timed lyrics are known already. Blocking.
+pub fn find_lyrics_again(
+    catalog: &dyn LyricsCatalog,
+    cache_dir: &Path,
+    query: &SongQuery,
+) -> Result<LyricsAnswer, LookupError> {
+    find(catalog, cache_dir, query, true)
+}
+
+fn find(
+    catalog: &dyn LyricsCatalog,
+    cache_dir: &Path,
+    query: &SongQuery,
+    again: bool,
+) -> Result<LyricsAnswer, LookupError> {
     if !cache_dir.is_absolute() {
         let message = msg!("backend.reason.needsCompletePath", path = cache_dir);
         return Err(LookupError::Catalog(message));
@@ -147,9 +165,10 @@ pub fn find_lyrics_cached(
         path_for("instrumental"),
     );
     let is_recent = |path: &PathBuf| {
-        fs::metadata(path)
-            .and_then(|m| m.modified())
-            .is_ok_and(|time| time.elapsed().is_ok_and(|age| age < ASK_AGAIN_AFTER))
+        !again
+            && fs::metadata(path)
+                .and_then(|m| m.modified())
+                .is_ok_and(|time| time.elapsed().is_ok_and(|age| age < ASK_AGAIN_AFTER))
     };
     let describe = |path: &Path| {
         describe_lyrics_file(path)
@@ -337,6 +356,24 @@ mod tests {
             assert!(matches!(result, Err(LookupError::Catalog(_))));
             assert_eq!(offline.requests.get(), requests, "a failure was remembered");
         }
+
+        // Added since the last time
+        let find_with = |songs, again| {
+            let catalog = Catalog {
+                songs,
+                is_offline: false,
+                requests: Cell::new(0),
+            };
+            match again {
+                true => find_lyrics_again(&catalog, &root.join("again"), &query).unwrap(),
+                false => find_lyrics_cached(&catalog, &root.join("again"), &query).unwrap(),
+            }
+        };
+        let added = || vec![song("Song", 100.0, true, true)];
+        assert_eq!(find_with(vec![], false), LyricsAnswer::NotFound);
+        assert_eq!(find_with(added(), false), LyricsAnswer::NotFound);
+        assert!(matches!(find_with(added(), true), LyricsAnswer::Found(_)));
+        assert!(matches!(find_with(vec![], false), LyricsAnswer::Found(_)));
 
         // Changed after it was shown
         let catalog = Catalog {

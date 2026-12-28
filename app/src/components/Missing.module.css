@@ -114,6 +114,23 @@ details.album {
   display: none;
 }
 
+.searched {
+  color: #52525b;
+  font-weight: 500;
+}
+
+.searchStatus {
+  position: sticky;
+  bottom: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.7rem 0.8rem;
+  border: 1.5px solid #27272a;
+  border-radius: 6px;
+  background-color: #ffffff;
+}
+
 .editor {
   display: flex;
   flex-direction: column;

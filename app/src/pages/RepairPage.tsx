@@ -7,12 +7,20 @@ import {
   saveMissingLyrics,
   setMissingState,
 } from "../api/musicVarnisher";
-import { albumName, byFolder } from "../components/albums";
+import {
+  albumName,
+  byFolder,
+  formatTime,
+  searchedAt,
+  searchedLast,
+} from "../components/albums";
 import { ErrorMessage } from "../components/ErrorMessage";
+import { LyricsSearchStatus } from "../components/LyricsSearchStatus";
 import { MissingGenres } from "../components/MissingGenres";
 import { MissingLyrics } from "../components/MissingLyrics";
 import { OfficialVideos } from "../components/OfficialVideos";
 import styles from "../components/Missing.module.css";
+import { useLyricsSearch } from "../hooks/useLyricsSearch";
 import type { Missing } from "../hooks/useMissing";
 import type { MissingItem } from "../types/musicVarnisher";
 
@@ -42,6 +50,7 @@ export function RepairPage({
   const { t } = useTranslation();
   const [showNotNeeded, setShowNotNeeded] = useState<boolean>(false);
   const { genres, withoutLyrics, plainLyrics, notNeeded } = missing;
+  const lyricsSearch = useLyricsSearch(missing, cacheFile, onFolderChanged);
   const disabled = isLocked || missing.isSaving;
   const isEmpty =
     genres.length + withoutLyrics.length + plainLyrics.length === 0;
@@ -119,6 +128,44 @@ export function RepairPage({
         {t("repair.albumNotNeeded", { count: songs.length })}
       </button>
     );
+
+  /** Lighter if nothing was found for any of the songs */
+  const albumTitle = (songs: MissingItem[]) => (
+    <strong className={searchedAt(songs) === null ? "" : styles.searched}>
+      {albumName(songs[0])}
+    </strong>
+  );
+
+  /** For a closed album, whose songs can't be seen */
+  const searchedNote = (songs: MissingItem[]) => {
+    const seconds = searchedAt(songs);
+    return (
+      seconds !== null && (
+        <span className={styles.note}>
+          {t("repair.search.notFoundAt", { time: formatTime(seconds) })}
+        </span>
+      )
+    );
+  };
+
+  const searchButton = (songs: MissingItem[]) => {
+    const available = songs.filter((song) => !song.problem);
+    return (
+      available.length > 0 && (
+        <button
+          type="button"
+          className={styles.btn}
+          disabled={disabled}
+          title={t("repair.search.hint")}
+          onClick={() =>
+            void lyricsSearch.start(albumName(songs[0]), available)
+          }
+        >
+          {t("repair.search.start")}
+        </button>
+      )
+    );
+  };
 
   const instrumentalButton = (songs: MissingItem[]) => {
     const available = songs.filter((song) => !song.problem);
@@ -198,11 +245,12 @@ export function RepairPage({
           <h2 id="repair-lyrics" className={styles.heading}>
             {t("repair.lyricsTitle", { count: withoutLyrics.length })}
           </h2>
-          {byFolder(withoutLyrics).map(([folder, songs]) => (
+          {searchedLast(byFolder(withoutLyrics)).map(([folder, songs]) => (
             <div key={folder} className={styles.album}>
               <div className={styles.head}>
-                <strong>{albumName(songs[0])}</strong>
+                {albumTitle(songs)}
                 <span className={styles.path}>{folder}</span>
+                {searchButton(songs)}
                 {instrumentalButton(songs)}
                 {notNeededButton(songs)}
               </div>
@@ -218,16 +266,18 @@ export function RepairPage({
             {t("repair.plainTitle", { count: plainLyrics.length })}
           </h2>
           <p className={styles.note}>{t("repair.plainNote")}</p>
-          {byFolder(plainLyrics).map(([folder, songs]) => (
+          {searchedLast(byFolder(plainLyrics)).map(([folder, songs]) => (
             <details key={folder} className={styles.album}>
               <summary>
-                <strong>{albumName(songs[0])}</strong>
+                {albumTitle(songs)}
                 <span className={styles.note}>
                   {t("repair.songs", { count: songs.length })}
                 </span>
+                {searchedNote(songs)}
               </summary>
               <div className={styles.head}>
                 <span className={styles.path}>{folder}</span>
+                {searchButton(songs)}
                 {notNeededButton(songs)}
               </div>
               {songList(songs)}
@@ -284,6 +334,14 @@ export function RepairPage({
             </ul>
           )}
         </section>
+      )}
+
+      {lyricsSearch.search && (
+        <LyricsSearchStatus
+          search={lyricsSearch.search}
+          onStop={lyricsSearch.stop}
+          onClose={lyricsSearch.close}
+        />
       )}
     </>
   );

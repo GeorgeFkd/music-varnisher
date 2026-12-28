@@ -4,6 +4,7 @@ import type { SettingsFile } from "../types/musicVarnisher";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { GenreVotesSetting } from "../components/GenreVotesSetting";
 import { LanguageSetting } from "../components/LanguageSetting";
+import { SavedFilesSetting } from "../components/SavedFiles";
 import { TagRulesSetting } from "../components/TagRulesSetting";
 import { TransferSetting } from "../components/TransferSetting";
 import { WordListSetting } from "../components/WordListSetting";
@@ -45,6 +46,12 @@ export function SettingsPage({ mv, onImport }: SettingsPageProps) {
       <TransferSetting
         settings={mv.settingsToExport}
         onImport={onImport}
+      />
+
+      <SavedFilesSetting
+        configPath={mv.configPath}
+        albumCacheFile={mv.albumCacheFile}
+        officialVideosFile={mv.officialVideosFile}
       />
     </>
   );

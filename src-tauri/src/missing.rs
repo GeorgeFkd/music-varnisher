@@ -2,9 +2,14 @@
 
 use crate::repair::{WRITING, write_tags_in_place};
 use crate::songs::{Listed, Songs, follow};
-use crate::types::{FolderSearch, MissingItem, RecordRequest, SongOutcome};
+use crate::types::{FolderSearch, MissingItem, RecordRequest, SearchAnswer, SongOutcome};
+use music_varnisher::backend::duration::read_duration_seconds;
 use music_varnisher::backend::id3_wrapper::{TagChanges, read_lyrics_text, read_track_tags};
-use music_varnisher::backend::lyrics::{Lyrics, LyricsState, read_lyrics};
+use music_varnisher::backend::lrclib::Lrclib;
+use music_varnisher::backend::lyrics::{Lyrics, LyricsState, load_lyrics, read_lyrics};
+use music_varnisher::backend::lyrics_lookup::{
+    LyricsAnswer, LyricsCatalog, SongQuery, find_lyrics_again,
+};
 use music_varnisher::backend::missing_list::{
     MissingEntry, MissingKind, MissingList, MissingState, read_missing_list, update_missing_list,
 };
@@ -13,6 +18,7 @@ use music_varnisher::paths::{expand_tilde, get_only_audio_files, is_folder_path,
 use music_varnisher::{is_audio_and_supported, msg};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 use tauri::Manager;
 
 /// More than that is most likely a mistake.
@@ -86,6 +92,7 @@ impl Listed for MissingEntry {
         if self.state == MissingState::Open {
             self.state = other.state;
         }
+        self.searched_at = self.searched_at.max(other.searched_at);
     }
 }
 
@@ -112,6 +119,20 @@ pub async fn save_missing_lyrics(
     text: String,
 ) -> Result<(), Message> {
     run(app, move |list| save_lyrics_impl(list, &path, &text)).await
+}
+
+/// Asks again for the lyrics of one song, and writes them if they are better than what it has.
+#[tauri::command]
+pub async fn search_lyrics_again(
+    app: tauri::AppHandle,
+    path: PathBuf,
+    cache_file: String,
+) -> Result<SearchAnswer, Message> {
+    run(app, move |list| {
+        let cache_dir = expand_tilde(cache_file.trim()).with_file_name("lyrics");
+        search_again(list, &path, &cache_dir, &Lrclib)
+    })
+    .await
 }
 
 /// The lyrics that a song of the list has now.
@@ -330,6 +351,7 @@ pub fn record_search(
                 album: search.album.clone(),
                 title: None,
                 state: MissingState::Open,
+                searched_at: None,
             });
         } else {
             list.remove_open(MissingKind::Genres, folder);
@@ -350,6 +372,7 @@ pub fn record_search(
             album: song.album.clone(),
             title: Some(song.title.clone()),
             state: MissingState::Open,
+            searched_at: None,
         });
     }
 }
@@ -397,6 +420,62 @@ fn save_genres_impl(list_file: &Path, folder: &Path, genres: &str) -> Result<(),
         &[folder.to_owned()],
         MissingState::Saved,
     )
+}
+
+fn search_again(
+    list_file: &Path,
+    file: &Path,
+    cache_dir: &Path,
+    catalog: &dyn LyricsCatalog,
+) -> Result<SearchAnswer, Message> {
+    let entry = listed(list_file, MissingKind::Lyrics, file)?;
+    check_song(file)?;
+    let tags = read_track_tags(file).map_err(|e| cannot_read(file, e))?;
+    let (Some(artist), Some(title)) = (tags.artist.or(entry.artist), tags.title.or(entry.title))
+    else {
+        return Ok(SearchAnswer::NotFound);
+    };
+    let song = SongQuery {
+        artist,
+        title,
+        album: tags.album.or(entry.album),
+        seconds: read_duration_seconds(file),
+    };
+    // Only if there was nothing, `None` removes the time of an earlier search
+    let set_searched = |time: Option<SystemTime>| {
+        let seconds = time.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
+        update_missing_list(list_file, |list| {
+            for entry in &mut list.entries {
+                if entry.is(MissingKind::Lyrics, file) {
+                    entry.searched_at = seconds.map(|s| s.as_secs());
+                }
+            }
+        })
+    };
+    let is_done = |answer| {
+        update_missing_list(list_file, |list| {
+            list.remove_open(MissingKind::Lyrics, file);
+        })
+        .map(|()| answer)
+    };
+    match find_lyrics_again(catalog, cache_dir, &song).map_err(|e| e.into_message())? {
+        LyricsAnswer::Found(found) if found.improves(tags.lyrics) => {
+            let changes = TagChanges {
+                lyrics: Some(load_lyrics(&found)?),
+                ..Default::default()
+            };
+            write_tags_in_place(file, changes)?;
+            match found.state {
+                LyricsState::Timed => is_done(SearchAnswer::Timed),
+                // Still on the list, with the other ones that have no times
+                _ => set_searched(None).map(|()| SearchAnswer::Plain),
+            }
+        }
+        LyricsAnswer::Instrumental => is_done(SearchAnswer::Instrumental),
+        LyricsAnswer::Found(_) | LyricsAnswer::NotFound => {
+            set_searched(Some(SystemTime::now())).map(|()| SearchAnswer::NotFound)
+        }
+    }
 }
 
 /// Writes it to the tags, or removes it from them.
@@ -470,9 +549,10 @@ pub fn has_own_genres(list_file: &Path, folder: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::types::SearchedSong;
-    use music_varnisher::backend::id3_wrapper::write_tag_changes;
+    use music_varnisher::backend::id3_wrapper::{ErrorType, write_tag_changes};
+    use music_varnisher::backend::lyrics_lookup::SongLyrics;
     use std::fs;
-    use std::time::{Duration, SystemTime};
+    use std::time::Duration;
 
     struct TempDir(PathBuf);
 
@@ -738,6 +818,71 @@ mod tests {
         assert_eq!(lyrics("T-One.mp3"), Some(MissingState::Open));
         assert_eq!(lyrics("T-Two.mp3"), Some(MissingState::NotNeeded));
         assert!(has_own_genres(&list, &moved));
+    }
+
+    struct Catalog(Vec<SongLyrics>);
+
+    impl LyricsCatalog for Catalog {
+        fn find_exact(&self, _: &SongQuery) -> Result<Option<SongLyrics>, ErrorType> {
+            Ok(None)
+        }
+
+        fn search(&self, song: &SongQuery) -> Result<Vec<SongLyrics>, ErrorType> {
+            if song.title == "Three" {
+                return Err("offline".into());
+            }
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn lyrics_that_were_added_online_are_written() {
+        let root = create_library("missing-again");
+        let list = root.0.join("missing.json");
+        let cache = root.0.join("lyrics");
+        let songs = ["One", "Two", "Three"].map(|t| (t, SongOutcome::Missing));
+        record_impl(&list, &request(&root, &songs)).unwrap();
+        let song = |title: &str, is_instrumental| SongLyrics {
+            artist: "Band".to_owned(),
+            title: title.to_owned(),
+            is_instrumental,
+            plain: (!is_instrumental).then(|| "La".to_owned()),
+            ..Default::default()
+        };
+        let search = |title: &str, catalog: Vec<SongLyrics>| {
+            let file = root.0.join(format!("Album/{title}.mp3"));
+            search_again(&list, &file, &cache, &Catalog(catalog))
+        };
+        let searched_at = |title: &str| {
+            let items = list_impl(&list).unwrap().into_iter();
+            let mut entries = items.map(|i| i.entry);
+            let entry = entries.find(|e| e.title.as_deref() == Some(title));
+            entry.unwrap().searched_at
+        };
+        assert_eq!(search("One", vec![]), Ok(SearchAnswer::NotFound));
+        assert!(searched_at("One").is_some_and(|t| t > 1_700_000_000));
+        let added = || vec![song("One", false), song("Two", true)];
+        assert_eq!(search("One", added()), Ok(SearchAnswer::Plain));
+        assert_eq!(searched_at("One"), None);
+        let file = root.0.join("Album/One.mp3");
+        assert_eq!(read_lyrics_text(&file).unwrap().as_deref(), Some("La"));
+        assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), old_time());
+        // Nothing better than what it has now
+        assert_eq!(search("One", added()), Ok(SearchAnswer::NotFound));
+        assert_eq!(search("Two", added()), Ok(SearchAnswer::Instrumental));
+        assert!(search("Three", added()).is_err());
+        // There was no answer
+        assert_eq!(searched_at("Three"), None);
+        assert!(search("Four", added()).is_err());
+        let expected = [
+            ("genres", LyricsState::None),
+            ("One", LyricsState::Plain),
+            ("Three", LyricsState::None),
+        ];
+        assert_eq!(
+            listed_titles(&list),
+            expected.map(|(t, l)| (t.to_owned(), l))
+        );
     }
 
     #[test]

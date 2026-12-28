@@ -171,6 +171,8 @@ export interface MissingItem {
   album: string | null;
   title: string | null;
   state: "open" | "saved" | "notNeeded" | "instrumental";
+  /** When it was last searched for again without success, in seconds since 1970 */
+  searchedAt?: number;
   folder: string;
   lyrics: LyricsState;
   genres: string[];
@@ -327,3 +329,6 @@ export interface Replaced {
   /** Things that didn't work, although the song was replaced */
   notes: Message[];
 }
+
+/** What another search for the lyrics of a song has changed */
+export type SearchAnswer = "timed" | "plain" | "instrumental" | "notFound";

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  SearchAnswer,
   Replaced,
   ReplacementPreview,
   VideoItem,
@@ -262,4 +263,12 @@ export function replaceVideo(req: {
   cacheFile: string;
 }): Promise<Replaced> {
   return invoke<Replaced>("replace_video", { req });
+}
+
+/** Writes the lyrics if they are better than what the song has. */
+export function searchLyricsAgain(
+  path: string,
+  cacheFile: string
+): Promise<SearchAnswer> {
+  return invoke<SearchAnswer>("search_lyrics_again", { path, cacheFile });
 }

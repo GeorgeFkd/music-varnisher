@@ -4,7 +4,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { currentLyrics, loadLyricsText } from "../api/musicVarnisher.ts";
 import { errorText, translate, type Text } from "../i18n/message.ts";
 import type { MissingItem } from "../types/musicVarnisher.ts";
-import { fileName } from "./albums.ts";
+import { fileName, formatTime } from "./albums.ts";
 import { ErrorMessage } from "./ErrorMessage.tsx";
 import styles from "./Missing.module.css";
 
@@ -75,6 +75,11 @@ export function MissingLyrics({
         >
           {title}
         </button>
+        {item.searchedAt !== undefined && (
+          <span className={styles.note}>
+            {t("repair.search.notFoundAt", { time: formatTime(item.searchedAt) })}
+          </span>
+        )}
         {onInstrumental && !item.problem && (
           <button
             type="button"

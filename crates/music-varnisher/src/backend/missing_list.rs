@@ -51,6 +51,9 @@ pub struct MissingEntry {
     pub title: Option<String>,
     #[serde(default)]
     pub state: MissingState,
+    /// When the user last searched for it again without success, in seconds since 1970
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub searched_at: Option<u64>,
 }
 
 impl MissingEntry {
@@ -79,6 +82,7 @@ impl MissingList {
             Some(known) => {
                 *known = MissingEntry {
                     state: known.state,
+                    searched_at: known.searched_at,
                     ..entry
                 }
             }
@@ -178,6 +182,7 @@ mod tests {
             album: None,
             title: Some("Song".to_owned()),
             state: MissingState::Open,
+            searched_at: None,
         }
     }
 
@@ -189,6 +194,7 @@ mod tests {
         }
         assert_eq!(list.entries.len(), 3);
         list.entries[1].state = MissingState::Saved;
+        list.entries[1].searched_at = Some(5);
         list.entries[2].state = MissingState::NotNeeded;
         let states = [
             MissingState::Open,
@@ -204,6 +210,7 @@ mod tests {
         }
         assert!(list.entries.iter().map(|e| e.state).eq(states));
         assert_eq!(list.entries[1].title.as_deref(), Some("Better"));
+        assert_eq!(list.entries[1].searched_at, Some(5));
 
         for path in ["/m/1.mp3", "/m/2.mp3", "/m/3.mp3"] {
             list.remove_open(MissingKind::Genres, Path::new(path));

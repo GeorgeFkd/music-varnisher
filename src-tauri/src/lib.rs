@@ -42,6 +42,7 @@ pub fn run() {
             missing::save_missing_genres,
             missing::save_missing_lyrics,
             missing::current_lyrics,
+            missing::search_lyrics_again,
             missing::load_lyrics_text,
             missing::set_missing_state,
             missing::mark_instrumental,

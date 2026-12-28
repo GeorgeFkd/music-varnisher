@@ -103,8 +103,9 @@ pub async fn look_up_genres(
             };
         }
         let cache_dir = expand_tilde(&req.cache_file).with_file_name("genres");
+        let genre_backend = &MusicBrainz;
         let found = find_genres_cached(
-            &MusicBrainz,
+            genre_backend,
             &cache_dir,
             &req.artist,
             &req.album,
