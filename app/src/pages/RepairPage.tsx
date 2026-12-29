@@ -13,12 +13,14 @@ import {
   formatTime,
   searchedAt,
   searchedLast,
+  searchText,
 } from "../components/albums";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { LyricsSearchStatus } from "../components/LyricsSearchStatus";
 import { MissingGenres } from "../components/MissingGenres";
 import { MissingLyrics } from "../components/MissingLyrics";
 import { OfficialVideos } from "../components/OfficialVideos";
+import { SectionLink } from "../components/SectionLink";
 import styles from "../components/Missing.module.css";
 import { useLyricsSearch } from "../hooks/useLyricsSearch";
 import type { Missing } from "../hooks/useMissing";
@@ -55,27 +57,45 @@ export function RepairPage({
   const isEmpty =
     genres.length + withoutLyrics.length + plainLyrics.length === 0;
 
+  const lyricsAlbums = searchedLast(byFolder(withoutLyrics));
+  const plainAlbums = searchedLast(byFolder(plainLyrics));
+  // In the order of the page
+  const titlesOf = (albums: [string, MissingItem[]][]) =>
+    albums.flatMap(([, songs]) =>
+      songs.map((song) => searchText(song.artist, song.title, song.path))
+    );
+
   // The lists can be long, so the ones below would be hard to find
   const sections = [
     {
       id: "repair-genres",
       count: genres.length,
       title: t("repair.genresTitle", { count: genres.length }),
+      names: genres.map((item) => albumName(item)),
+      copyHint: t("repair.copyAlbums"),
     },
     {
       id: "repair-lyrics",
       count: withoutLyrics.length,
       title: t("repair.lyricsTitle", { count: withoutLyrics.length }),
+      names: titlesOf(lyricsAlbums),
+      copyHint: t("repair.copyTitles"),
     },
     {
       id: "repair-plain",
       count: plainLyrics.length,
       title: t("repair.plainTitle", { count: plainLyrics.length }),
+      names: titlesOf(plainAlbums),
+      copyHint: t("repair.copyTitles"),
     },
     {
       id: "repair-videos",
       count: missing.videos.length,
       title: t("repair.videos.title", { count: missing.videos.length }),
+      names: byFolder(missing.videos).flatMap(([, songs]) =>
+        songs.map((song) => searchText(song.artist, song.title, song.file))
+      ),
+      copyHint: t("repair.copyTitles"),
     },
   ].filter((section) => section.count > 0);
 
@@ -207,13 +227,16 @@ export function RepairPage({
     <>
       <p className={styles.note}>{t("repair.intro")}</p>
       <ErrorMessage message={missing.errorMessage} />
-      {sections.length > 1 && (
+      {sections.length > 0 && (
         <nav className={styles.actions} aria-label={t("repair.sections")}>
-          {sections.map(({ id, title }) => (
-            // A real link, so going back returns to where the user was
-            <a key={id} href={`#${id}`} className={styles.btn}>
-              {title}
-            </a>
+          {sections.map(({ id, title, names, copyHint }) => (
+            <SectionLink
+              key={id}
+              id={id}
+              title={title}
+              names={names}
+              copyHint={copyHint}
+            />
           ))}
         </nav>
       )}
@@ -245,7 +268,7 @@ export function RepairPage({
           <h2 id="repair-lyrics" className={styles.heading}>
             {t("repair.lyricsTitle", { count: withoutLyrics.length })}
           </h2>
-          {searchedLast(byFolder(withoutLyrics)).map(([folder, songs]) => (
+          {lyricsAlbums.map(([folder, songs]) => (
             <div key={folder} className={styles.album}>
               <div className={styles.head}>
                 {albumTitle(songs)}
@@ -266,7 +289,7 @@ export function RepairPage({
             {t("repair.plainTitle", { count: plainLyrics.length })}
           </h2>
           <p className={styles.note}>{t("repair.plainNote")}</p>
-          {searchedLast(byFolder(plainLyrics)).map(([folder, songs]) => (
+          {plainAlbums.map(([folder, songs]) => (
             <details key={folder} className={styles.album}>
               <summary>
                 {albumTitle(songs)}

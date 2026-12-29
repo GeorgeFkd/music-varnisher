@@ -11,6 +11,17 @@ export function fileName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
+/** "Artist Title" in one line, to search for it. The name of the file if it has no title. */
+export function searchText(
+  artist: string | null,
+  title: string | null,
+  path: string
+): string {
+  const name = title?.trim() || fileName(path).replace(/\.[^.]+$/, "");
+  // Several artists in one tag are separated by a zero byte
+  return `${artist ?? ""} ${name}`.replaceAll("\0", " ").replace(/\s+/g, " ").trim();
+}
+
 /** "Artist – Album", or the name of the folder if they aren't known. */
 export function albumName({ artist, album, folder }: InAlbum): string {
   if (!album) return fileName(folder);

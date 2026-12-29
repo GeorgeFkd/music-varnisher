@@ -137,6 +137,8 @@
     "empty": "Nothing is missing. When a check of the library doesn't find genres or lyrics online, they are listed here. Copied songs are listed once they are copied.",
     "locked": "The library is being checked or written. You can save when it's done.",
     "sections": "Sections of this page",
+    "copyTitles": "Copy the artist and title of the songs, one per line",
+    "copyAlbums": "Copy the albums, one per line",
     "genresTitle_one": "Genres not found: {{count}} album",
     "genresTitle_other": "Genres not found: {{count}} albums",
     "lyricsTitle_one": "No lyrics: {{count}} song",

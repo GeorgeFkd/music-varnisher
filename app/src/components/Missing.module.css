@@ -177,6 +177,22 @@ a.btn {
   text-decoration: none;
 }
 
+/* Looks like one button with two parts */
+.sectionLink {
+  display: inline-flex;
+}
+
+.sectionLink > a {
+  border-radius: 6px 0 0 6px;
+}
+
+/* Wide enough for every label, so the links don't move after a click */
+.sectionLink > button {
+  min-width: 4.6rem;
+  border-left: none;
+  border-radius: 0 6px 6px 0;
+}
+
 .btn:hover:not(:disabled) {
   background-color: #f4f4f5;
 }

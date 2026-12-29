@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useCopy } from "../hooks/useCopy.ts";
 import styles from "./CopyablePath.module.css";
 
 export interface CopyablePathProps {
@@ -9,29 +9,10 @@ export interface CopyablePathProps {
   copyLabel: string;
 }
 
-type CopyState = "copy" | "copied" | "failed";
-
-const RESET_AFTER_MS = 2000;
-
 /** A path with a button that copies it to the clipboard. */
 export function CopyablePath({ path, copyLabel }: CopyablePathProps) {
   const { t } = useTranslation();
-  const [state, setState] = useState<CopyState>("copy");
-
-  useEffect(() => {
-    if (state === "copy") return;
-    const timer = setTimeout(() => setState("copy"), RESET_AFTER_MS);
-    return () => clearTimeout(timer);
-  }, [state]);
-
-  async function copy(text: string) {
-    try {
-      await navigator.clipboard.writeText(text);
-      setState("copied");
-    } catch {
-      setState("failed");
-    }
-  }
+  const { state, copy } = useCopy();
 
   return (
     <div className={styles.row}>
